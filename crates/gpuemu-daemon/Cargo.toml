@@ -31,7 +31,7 @@ sled = { workspace = true }
 rkyv = { workspace = true }
 bytecheck = { workspace = true }
 dirs = "5.0"
-base64 = "0.21"
+base64 = "0.22"
 tempfile = "3.10"
 bytemuck = { version = "1.14", features = ["derive"] }
 regex = "1.10"
