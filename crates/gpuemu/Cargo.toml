@@ -28,7 +28,7 @@ tracing-subscriber = { workspace = true }
 tokio = { workspace = true }
 nng = { workspace = true }
 clap = { workspace = true }
-dirs = "5.0"
+dirs = "7.0"
 toml = { workspace = true }
 
 # Signed Kernel Correctness Report (gpuemu report --signed).
