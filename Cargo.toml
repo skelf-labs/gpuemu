@@ -39,7 +39,7 @@ sled = "0.34"
 
 # Serialization
 rkyv = { version = "0.7", features = ["validation", "strict"] }
-bytecheck = "0.6"
+bytecheck = "0.8"
 
 # RNG and hashing (Phase 2)
 rand = "0.8"
