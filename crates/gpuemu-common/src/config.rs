@@ -76,6 +76,9 @@ framework = "pytorch"
 dtypes = ["float32", "float16"]
 check_nan = true
 check_inf = true
+# NaN in the reference must be NaN in the output ("propagate") or may be
+# anything ("any"). Can be overridden per op.
+nan_policy = "propagate"
 
 [validation.tolerances]
 float32 = 1e-5
@@ -87,6 +90,7 @@ bfloat16 = 1e-3
 # name = "my_custom_op"
 # module = "my_module.custom_op"
 # reference = "scripts/ref_my_op.py"
+# nan_policy = "any"   # optional per-op override
 #
 # [ops.tolerances]
 # float32 = 1e-5
@@ -129,12 +133,21 @@ pub struct ValidationConfig {
     /// Data types to validate.
     #[serde(default = "default_dtypes")]
     pub dtypes: Vec<String>,
-    /// Check for NaN in outputs.
+    /// Fail on NaN in the output where the reference is not NaN at the same
+    /// index. Positions where the reference is NaN too are governed by
+    /// `nan_policy`.
     #[serde(default = "default_true")]
     pub check_nan: bool,
-    /// Check for Inf in outputs.
+    /// Fail on Inf in the output where the reference is not the same Inf at
+    /// the same index.
     #[serde(default = "default_true")]
     pub check_inf: bool,
+    /// What a NaN in the reference requires of the output: `"propagate"`
+    /// (default, the output must be NaN there too) or `"any"` (any output
+    /// value is accepted there, for ops whose NaN semantics legitimately
+    /// differ from the reference's).
+    #[serde(default)]
+    pub nan_policy: NanPolicy,
     /// Fixed seed for reproducibility (optional).
     #[serde(default)]
     pub seed: Option<u64>,
@@ -147,6 +160,17 @@ pub struct ValidationConfig {
     /// dtype (the historical behaviour).
     #[serde(default = "default_true")]
     pub oracle_fp64: bool,
+}
+
+/// What a NaN in the reference requires of the output at the same index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NanPolicy {
+    /// The output must be NaN where the reference is NaN.
+    #[default]
+    Propagate,
+    /// Any output value is accepted where the reference is NaN.
+    Any,
 }
 
 fn default_dtypes() -> Vec<String> {
@@ -168,6 +192,7 @@ impl Default for ValidationConfig {
             dtypes: default_dtypes(),
             check_nan: true,
             check_inf: true,
+            nan_policy: NanPolicy::Propagate,
             seed: None,
             tolerances,
             oracle_fp64: true,
@@ -228,6 +253,9 @@ pub struct OpConfig {
     /// Op-specific tolerances.
     #[serde(default)]
     pub tolerances: HashMap<String, f64>,
+    /// Op-specific NaN policy; overrides `validation.nan_policy` for this op.
+    #[serde(default)]
+    pub nan_policy: Option<NanPolicy>,
     /// Invariants to check.
     #[serde(default)]
     pub invariants: InvariantConfig,

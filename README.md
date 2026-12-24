@@ -195,9 +195,10 @@ results = client.fuzz_op_client_side(
     "flash_attention",
     run_op=lambda inputs: my_flash_attn(inputs["q"], inputs["k"], inputs["v"]),
     iterations=100,
-    # value_distribution="adversarial" finds more bugs, but on the current
-    # validator it also fails correct kernels that pass NaN inputs through
-    # (P3: 94% of control cases). Use it for triage, not as a CI gate.
+    # value_distribution="adversarial" finds more bugs (NaN/Inf inputs). P3
+    # measured 94% of control cases flagged, on the validator before NaN/Inf
+    # were compared with the reference; not yet re-measured, so treat it as
+    # triage rather than a CI gate.
 )
 
 print(f"Passed: {results.passed}/{results.total}")
@@ -328,10 +329,12 @@ missing from it.
   papers, and the bugs were seeded by the authors. P2's calibrated tolerances are fitted
   and scored on the same corpus (the 1.5× factor was fixed in advance, not tuned). There is
   no held-out kernel set yet.
-- **Adversarial inputs have a false-positive problem.** The validator flags any NaN in
-  the output, so correct kernels that pass NaN inputs through fail: P3 measured 94% of
-  control cases flagged. Use `value_distribution="adversarial"` for triage, not as a gate.
-  The client default is `regular`.
+- **Adversarial inputs: the false-positive number is stale.** P3 measured 94% of control
+  cases flagged under `value_distribution="adversarial"`, because the validator then
+  flagged any NaN in the output. NaN and Inf are now compared element-wise with the
+  reference (a kernel that propagates NaN like its reference passes), but the P3 rate has
+  not been re-measured on a GPU yet (skelf-labs/gpuemu-corpus#33). Until it is, use
+  adversarial inputs for triage, not as a gate. The client default is `regular`.
 - **Earlier README and docs numbers disagreed with the preprints** (adversarial recall
   "93%", calibration "65% → 82% at zero precision cost", P4 perf "consistent across GPUs", "9/9" on the 26-op
   corpus). They were corrected on 2026-12-17 against the arXiv v2 PDFs; see

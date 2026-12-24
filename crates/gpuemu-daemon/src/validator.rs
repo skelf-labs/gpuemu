@@ -1,7 +1,7 @@
 //! Validation engine for comparing outputs against references.
 
 use gpuemu_common::calibration::tolerance_multiplier;
-use gpuemu_common::config::{InvariantConfig, ValidationConfig};
+use gpuemu_common::config::{InvariantConfig, NanPolicy, ValidationConfig};
 use gpuemu_common::types::{
     DType, ErrorStats, FailureKind, TensorData, ValidationFailure, ValidationResult,
 };
@@ -79,15 +79,16 @@ impl Validator {
             self.compare_values(op_name, output, reference, invariants);
         failures.extend(value_failures);
 
-        // Check NaN/Inf if configured
+        // NaN/Inf checks, element-wise against the reference: a non-finite
+        // output fails only where the reference is not the same non-finite.
         if self.config.check_nan {
-            if let Some(nan_failures) = self.check_nan(output) {
+            if let Some(nan_failures) = self.check_nan(output, reference) {
                 failures.extend(nan_failures);
             }
         }
 
         if self.config.check_inf {
-            if let Some(inf_failures) = self.check_inf(output) {
+            if let Some(inf_failures) = self.check_inf(output, reference) {
                 failures.extend(inf_failures);
             }
         }
@@ -152,147 +153,27 @@ impl Validator {
         let tolerance =
             self.config.get_tolerance(dtype_str) * tolerance_multiplier(op_name, output.dtype);
 
-        // fp64-oracle path: the reference is a different (higher) float
-        // precision than the output. Upcast both to f64 and compare, keyed to
-        // the *output* dtype's tolerance (the output's precision sets the bar).
-        if output.dtype != reference.dtype
-            && is_float_dtype(output.dtype)
-            && is_float_dtype(reference.dtype)
-        {
+        // Float dtypes, same precision or the fp64-oracle path (the reference
+        // is a higher float precision than the output): decode both to f64
+        // and compare element-wise with one NaN/Inf-aware helper, keyed to the
+        // *output* dtype's tolerance (the output's precision sets the bar).
+        if is_float_dtype(output.dtype) && is_float_dtype(reference.dtype) {
             if let (Some(o64), Some(r64)) = (
                 decode_floats_to_f64(output),
                 decode_floats_to_f64(reference),
             ) {
-                return compare_f64_slices(&o64, &r64, tolerance);
+                let oracle = output.dtype != reference.dtype;
+                return compare_f64_slices(&o64, &r64, tolerance, self.config.nan_policy, oracle);
             }
         }
 
         let mut max_diff: f64 = 0.0;
-        let mut max_rel_diff: f64 = 0.0;
+        let max_rel_diff: f64 = 0.0;
         let mut failures = Vec::new();
-        let mut first_failure_idx: Option<usize> = None;
 
         match output.dtype {
-            DType::Float32 => {
-                let output_vals = bytemuck_cast_slice::<f32>(&output.data);
-                let ref_vals = bytemuck_cast_slice::<f32>(&reference.data);
-
-                for (i, (o, r)) in output_vals.iter().zip(ref_vals.iter()).enumerate() {
-                    let diff = (*o as f64 - *r as f64).abs();
-                    let rel_diff = if *r != 0.0 {
-                        diff / (*r as f64).abs()
-                    } else {
-                        diff
-                    };
-
-                    max_diff = max_diff.max(diff);
-                    max_rel_diff = max_rel_diff.max(rel_diff);
-
-                    if diff > tolerance && first_failure_idx.is_none() {
-                        first_failure_idx = Some(i);
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::ToleranceExceeded,
-                            message: format!(
-                                "Tolerance exceeded at index {}: diff={:.2e} > tol={:.2e}",
-                                i, diff, tolerance
-                            ),
-                            index: Some(i),
-                            expected: Some(*r as f64),
-                            actual: Some(*o as f64),
-                        });
-                    }
-                }
-            }
-            DType::Float64 => {
-                let output_vals = bytemuck_cast_slice::<f64>(&output.data);
-                let ref_vals = bytemuck_cast_slice::<f64>(&reference.data);
-
-                for (i, (o, r)) in output_vals.iter().zip(ref_vals.iter()).enumerate() {
-                    let diff = (*o - *r).abs();
-                    let rel_diff = if *r != 0.0 { diff / r.abs() } else { diff };
-
-                    max_diff = max_diff.max(diff);
-                    max_rel_diff = max_rel_diff.max(rel_diff);
-
-                    if diff > tolerance && first_failure_idx.is_none() {
-                        first_failure_idx = Some(i);
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::ToleranceExceeded,
-                            message: format!(
-                                "Tolerance exceeded at index {}: diff={:.2e} > tol={:.2e}",
-                                i, diff, tolerance
-                            ),
-                            index: Some(i),
-                            expected: Some(*r),
-                            actual: Some(*o),
-                        });
-                    }
-                }
-            }
-            DType::Float16 => {
-                let output_vals = bytemuck_cast_slice::<u16>(&output.data);
-                let ref_vals = bytemuck_cast_slice::<u16>(&reference.data);
-
-                for (i, (o, r)) in output_vals.iter().zip(ref_vals.iter()).enumerate() {
-                    let o_f = f16_to_f32(*o);
-                    let r_f = f16_to_f32(*r);
-                    let diff = (o_f - r_f).abs() as f64;
-                    let rel_diff = if r_f != 0.0 {
-                        diff / (r_f as f64).abs()
-                    } else {
-                        diff
-                    };
-
-                    max_diff = max_diff.max(diff);
-                    max_rel_diff = max_rel_diff.max(rel_diff);
-
-                    if diff > tolerance && first_failure_idx.is_none() {
-                        first_failure_idx = Some(i);
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::ToleranceExceeded,
-                            message: format!(
-                                "Tolerance exceeded at index {}: diff={:.2e} > tol={:.2e}",
-                                i, diff, tolerance
-                            ),
-                            index: Some(i),
-                            expected: Some(r_f as f64),
-                            actual: Some(o_f as f64),
-                        });
-                    }
-                }
-            }
-            DType::BFloat16 => {
-                let output_vals = bytemuck_cast_slice::<u16>(&output.data);
-                let ref_vals = bytemuck_cast_slice::<u16>(&reference.data);
-
-                for (i, (o, r)) in output_vals.iter().zip(ref_vals.iter()).enumerate() {
-                    let o_f = bf16_to_f32(*o);
-                    let r_f = bf16_to_f32(*r);
-                    let diff = (o_f - r_f).abs() as f64;
-                    let rel_diff = if r_f != 0.0 {
-                        diff / (r_f as f64).abs()
-                    } else {
-                        diff
-                    };
-
-                    max_diff = max_diff.max(diff);
-                    max_rel_diff = max_rel_diff.max(rel_diff);
-
-                    if diff > tolerance && first_failure_idx.is_none() {
-                        first_failure_idx = Some(i);
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::ToleranceExceeded,
-                            message: format!(
-                                "Tolerance exceeded at index {}: diff={:.2e} > tol={:.2e}",
-                                i, diff, tolerance
-                            ),
-                            index: Some(i),
-                            expected: Some(r_f as f64),
-                            actual: Some(o_f as f64),
-                        });
-                    }
-                }
-            }
+            // Handled above.
+            DType::Float32 | DType::Float64 | DType::Float16 | DType::BFloat16 => {}
             DType::Int8 | DType::UInt8 => {
                 let output_vals: &[u8] = &output.data;
                 let ref_vals: &[u8] = &reference.data;
@@ -423,134 +304,53 @@ impl Validator {
         max_diff
     }
 
-    /// Check for NaN values in the output.
-    fn check_nan(&self, output: &TensorData) -> Option<Vec<ValidationFailure>> {
-        let mut failures = Vec::new();
-
-        match output.dtype {
-            DType::Float32 => {
-                let vals = bytemuck_cast_slice::<f32>(&output.data);
-                for (i, v) in vals.iter().enumerate() {
-                    if v.is_nan() {
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::NaNDetected,
-                            message: format!("NaN detected at index {}", i),
-                            index: Some(i),
-                            expected: None,
-                            actual: None,
-                        });
-                        break; // Report first occurrence only
-                    }
-                }
-            }
-            DType::Float64 => {
-                let vals = bytemuck_cast_slice::<f64>(&output.data);
-                for (i, v) in vals.iter().enumerate() {
-                    if v.is_nan() {
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::NaNDetected,
-                            message: format!("NaN detected at index {}", i),
-                            index: Some(i),
-                            expected: None,
-                            actual: None,
-                        });
-                        break;
-                    }
-                }
-            }
-            DType::Float16 | DType::BFloat16 => {
-                let convert = if output.dtype == DType::Float16 {
-                    f16_to_f32
-                } else {
-                    bf16_to_f32
-                };
-                let vals = bytemuck_cast_slice::<u16>(&output.data);
-                for (i, bits) in vals.iter().enumerate() {
-                    if convert(*bits).is_nan() {
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::NaNDetected,
-                            message: format!("NaN detected at index {}", i),
-                            index: Some(i),
-                            expected: None,
-                            actual: None,
-                        });
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        if failures.is_empty() {
-            None
-        } else {
-            Some(failures)
-        }
+    /// NaN in the output where the reference is not NaN at the same index.
+    /// Reports the first occurrence. Positions where the reference is NaN are
+    /// the value comparison's business (`nan_policy`).
+    fn check_nan(
+        &self,
+        output: &TensorData,
+        reference: &TensorData,
+    ) -> Option<Vec<ValidationFailure>> {
+        let (o, r) = (
+            decode_floats_to_f64(output)?,
+            decode_floats_to_f64(reference)?,
+        );
+        let i = o
+            .iter()
+            .zip(r.iter())
+            .position(|(o, r)| o.is_nan() && !r.is_nan())?;
+        Some(vec![ValidationFailure {
+            kind: FailureKind::NaNDetected,
+            message: format!("NaN at index {} where the reference is {:e}", i, r[i]),
+            index: Some(i),
+            expected: Some(r[i]),
+            actual: None,
+        }])
     }
 
-    /// Check for Inf values in the output.
-    fn check_inf(&self, output: &TensorData) -> Option<Vec<ValidationFailure>> {
-        let mut failures = Vec::new();
-
-        match output.dtype {
-            DType::Float32 => {
-                let vals = bytemuck_cast_slice::<f32>(&output.data);
-                for (i, v) in vals.iter().enumerate() {
-                    if v.is_infinite() {
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::InfDetected,
-                            message: format!("Inf detected at index {}", i),
-                            index: Some(i),
-                            expected: None,
-                            actual: None,
-                        });
-                        break;
-                    }
-                }
-            }
-            DType::Float64 => {
-                let vals = bytemuck_cast_slice::<f64>(&output.data);
-                for (i, v) in vals.iter().enumerate() {
-                    if v.is_infinite() {
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::InfDetected,
-                            message: format!("Inf detected at index {}", i),
-                            index: Some(i),
-                            expected: None,
-                            actual: None,
-                        });
-                        break;
-                    }
-                }
-            }
-            DType::Float16 | DType::BFloat16 => {
-                let convert = if output.dtype == DType::Float16 {
-                    f16_to_f32
-                } else {
-                    bf16_to_f32
-                };
-                let vals = bytemuck_cast_slice::<u16>(&output.data);
-                for (i, bits) in vals.iter().enumerate() {
-                    if convert(*bits).is_infinite() {
-                        failures.push(ValidationFailure {
-                            kind: FailureKind::InfDetected,
-                            message: format!("Inf detected at index {}", i),
-                            index: Some(i),
-                            expected: None,
-                            actual: None,
-                        });
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        if failures.is_empty() {
-            None
-        } else {
-            Some(failures)
-        }
+    /// Inf in the output where the reference is not the same Inf at the same
+    /// index. Reports the first occurrence.
+    fn check_inf(
+        &self,
+        output: &TensorData,
+        reference: &TensorData,
+    ) -> Option<Vec<ValidationFailure>> {
+        let (o, r) = (
+            decode_floats_to_f64(output)?,
+            decode_floats_to_f64(reference)?,
+        );
+        let i = o
+            .iter()
+            .zip(r.iter())
+            .position(|(o, r)| o.is_infinite() && o != r)?;
+        Some(vec![ValidationFailure {
+            kind: FailureKind::InfDetected,
+            message: format!("{} at index {} where the reference is {:e}", o[i], i, r[i]),
+            index: Some(i),
+            expected: Some(r[i]),
+            actual: Some(o[i]),
+        }])
     }
 
     /// Check invariants on the output.
@@ -624,6 +424,38 @@ impl Validator {
             }
         }
 
+        // Strict, reference-independent: any NaN / Inf in the output fails,
+        // even where the reference has the same value. (`check_nan` and
+        // `check_inf` compare with the reference instead.)
+        if invariants.no_nan || invariants.no_inf {
+            if let Some(vals) = decode_floats_to_f64(output) {
+                for (enabled, what, pred) in [
+                    (invariants.no_nan, "no_nan", f64::is_nan as fn(f64) -> bool),
+                    (
+                        invariants.no_inf,
+                        "no_inf",
+                        f64::is_infinite as fn(f64) -> bool,
+                    ),
+                ] {
+                    if !enabled {
+                        continue;
+                    }
+                    if let Some(i) = vals.iter().position(|v| pred(*v)) {
+                        failures.push(ValidationFailure {
+                            kind: FailureKind::InvariantViolation,
+                            message: format!(
+                                "{} invariant violated at index {}: value={}",
+                                what, i, vals[i]
+                            ),
+                            index: Some(i),
+                            expected: None,
+                            actual: Some(vals[i]),
+                        });
+                    }
+                }
+            }
+        }
+
         if failures.is_empty() {
             None
         } else {
@@ -680,32 +512,83 @@ pub(crate) fn decode_floats_to_f64(t: &TensorData) -> Option<Vec<f64>> {
     }
 }
 
-/// Compare two already-decoded f64 value slices under an absolute tolerance.
-/// Returns `(max_diff, max_rel_diff, failures)` with the first tolerance
-/// breach recorded (mirrors the per-dtype `compare_values` arms).
+/// How an output/reference pair compares once either side is non-finite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pair {
+    /// Both finite: the tolerance test decides.
+    Finite,
+    /// Same non-finite value (NaN and NaN, or the same infinity), or a NaN
+    /// reference under `NanPolicy::Any`: passes, contributes no error.
+    Match,
+    /// Any other non-finite combination: fails.
+    Mismatch,
+}
+
+/// Element-wise NaN/Inf semantics shared by the value comparison and the
+/// error statistics. With `r` the reference and `o` the output:
+/// `r` NaN needs `o` NaN (unless `nan_policy = "any"`); `r` ±Inf needs the
+/// same infinity; `r` finite needs `o` finite.
+fn classify_pair(o: f64, r: f64, policy: NanPolicy) -> Pair {
+    if o.is_finite() && r.is_finite() {
+        Pair::Finite
+    } else if r.is_nan() {
+        if o.is_nan() || policy == NanPolicy::Any {
+            Pair::Match
+        } else {
+            Pair::Mismatch
+        }
+    } else if o == r {
+        Pair::Match
+    } else {
+        Pair::Mismatch
+    }
+}
+
+/// Compare two already-decoded f64 value slices under an absolute tolerance,
+/// with NaN/Inf compared element-wise (`classify_pair`). Returns
+/// `(max_diff, max_rel_diff, failures)` with the first failure recorded.
+/// Non-finite pairs are judged by `classify_pair` and never enter `max_diff` /
+/// `max_rel_diff`, which stay finite (JSON has no Inf/NaN: serde writes
+/// `null`); a mismatch is reported through `failures` instead.
 fn compare_f64_slices(
     output: &[f64],
     reference: &[f64],
     tolerance: f64,
+    nan_policy: NanPolicy,
+    oracle: bool,
 ) -> (f64, f64, Vec<ValidationFailure>) {
     let mut max_diff: f64 = 0.0;
     let mut max_rel_diff: f64 = 0.0;
     let mut failures = Vec::new();
-    let mut first_failure_idx: Option<usize> = None;
+    let path = if oracle { " (fp64 oracle)" } else { "" };
 
     for (i, (o, r)) in output.iter().zip(reference.iter()).enumerate() {
-        let diff = (*o - *r).abs();
-        let rel_diff = if *r != 0.0 { diff / r.abs() } else { diff };
+        let (diff, rel_diff, failed) = match classify_pair(*o, *r, nan_policy) {
+            Pair::Match => (0.0, 0.0, false),
+            Pair::Mismatch => (0.0, 0.0, true),
+            Pair::Finite => {
+                let diff = (*o - *r).abs();
+                let rel_diff = if *r != 0.0 { diff / r.abs() } else { diff };
+                (diff, rel_diff, diff > tolerance)
+            }
+        };
         max_diff = max_diff.max(diff);
         max_rel_diff = max_rel_diff.max(rel_diff);
-        if diff > tolerance && first_failure_idx.is_none() {
-            first_failure_idx = Some(i);
+        if failed && failures.is_empty() {
+            let message = if o.is_finite() && r.is_finite() {
+                format!(
+                    "Tolerance exceeded at index {}{}: |{:.6e} - {:.6e}| = {:.3e} > tol {:.3e}",
+                    i, path, o, r, diff, tolerance
+                )
+            } else {
+                format!(
+                    "Non-finite mismatch at index {}{}: output {} vs reference {}",
+                    i, path, o, r
+                )
+            };
             failures.push(ValidationFailure {
                 kind: FailureKind::ToleranceExceeded,
-                message: format!(
-                    "Value mismatch at index {} (fp64 oracle): |{:.6e} - {:.6e}| = {:.3e} > tol {:.3e}",
-                    i, o, r, diff, tolerance
-                ),
+                message,
                 index: Some(i),
                 expected: Some(*r),
                 actual: Some(*o),
@@ -840,10 +723,11 @@ struct StatsAccum {
     max_ulp: u64,
     num_exceeding: usize,
     tol: f64,
+    nan_policy: NanPolicy,
 }
 
 impl StatsAccum {
-    fn with_capacity(n: usize, tol: f64) -> Self {
+    fn with_capacity(n: usize, tol: f64, nan_policy: NanPolicy) -> Self {
         Self {
             abs_errs: Vec::with_capacity(n),
             sum_abs: 0.0,
@@ -855,14 +739,18 @@ impl StatsAccum {
             max_ulp: 0,
             num_exceeding: 0,
             tol,
+            nan_policy,
         }
     }
 
     fn push(&mut self, o: f64, r: f64, ulp: u64) {
-        let mut abs = (o - r).abs();
-        if !abs.is_finite() {
-            abs = f64::INFINITY; // sort last; signals a blow-up
-        }
+        // Matching NaN/Inf pairs are exact; any other non-finite pair is an
+        // infinite error (sorts last; signals a blow-up).
+        let (abs, ulp) = match classify_pair(o, r, self.nan_policy) {
+            Pair::Match => (0.0, 0),
+            Pair::Mismatch => (f64::INFINITY, u64::MAX),
+            Pair::Finite => ((o - r).abs(), ulp),
+        };
         self.abs_errs.push(abs);
         self.sum_abs += abs;
         self.max_abs = self.max_abs.max(abs);
@@ -955,7 +843,7 @@ impl Validator {
                 decode_floats_to_f64(output)?,
                 decode_floats_to_f64(reference)?,
             );
-            let mut acc = StatsAccum::with_capacity(o64.len(), tol);
+            let mut acc = StatsAccum::with_capacity(o64.len(), tol, self.config.nan_policy);
             for (a, b) in o64.iter().zip(r64.iter()) {
                 acc.push(*a, *b, f64_ulp(*a, *b));
             }
@@ -965,7 +853,7 @@ impl Validator {
             DType::Float32 => {
                 let o = bytemuck_cast_slice::<f32>(&output.data);
                 let r = bytemuck_cast_slice::<f32>(&reference.data);
-                let mut acc = StatsAccum::with_capacity(o.len(), tol);
+                let mut acc = StatsAccum::with_capacity(o.len(), tol, self.config.nan_policy);
                 for (a, b) in o.iter().zip(r.iter()) {
                     acc.push(*a as f64, *b as f64, f32_ulp(*a, *b));
                 }
@@ -974,7 +862,7 @@ impl Validator {
             DType::Float64 => {
                 let o = bytemuck_cast_slice::<f64>(&output.data);
                 let r = bytemuck_cast_slice::<f64>(&reference.data);
-                let mut acc = StatsAccum::with_capacity(o.len(), tol);
+                let mut acc = StatsAccum::with_capacity(o.len(), tol, self.config.nan_policy);
                 for (a, b) in o.iter().zip(r.iter()) {
                     acc.push(*a, *b, f64_ulp(*a, *b));
                 }
@@ -983,7 +871,7 @@ impl Validator {
             DType::Float16 => {
                 let o = bytemuck_cast_slice::<u16>(&output.data);
                 let r = bytemuck_cast_slice::<u16>(&reference.data);
-                let mut acc = StatsAccum::with_capacity(o.len(), tol);
+                let mut acc = StatsAccum::with_capacity(o.len(), tol, self.config.nan_policy);
                 for (a, b) in o.iter().zip(r.iter()) {
                     let (af, bf) = (f16_to_f32(*a), f16_to_f32(*b));
                     let ulp = u16_ulp(*a, *b, af.is_finite() && bf.is_finite());
@@ -994,7 +882,7 @@ impl Validator {
             DType::BFloat16 => {
                 let o = bytemuck_cast_slice::<u16>(&output.data);
                 let r = bytemuck_cast_slice::<u16>(&reference.data);
-                let mut acc = StatsAccum::with_capacity(o.len(), tol);
+                let mut acc = StatsAccum::with_capacity(o.len(), tol, self.config.nan_policy);
                 for (a, b) in o.iter().zip(r.iter()) {
                     let (af, bf) = (bf16_to_f32(*a), bf16_to_f32(*b));
                     let ulp = u16_ulp(*a, *b, af.is_finite() && bf.is_finite());
@@ -1229,17 +1117,143 @@ mod tests {
     #[test]
     fn test_f16_nan_detected() {
         let validator = Validator::new(ValidationConfig::default());
-        // fp16 tensor [1.0, NaN] = [0x3C00, 0x7E00]
-        let bits: [u16; 2] = [0x3C00, 0x7E00];
-        let data: Vec<u8> = bits.iter().flat_map(|b| b.to_le_bytes()).collect();
-        let output = TensorData::new(vec![2], DType::Float16, data.clone());
-        let reference = TensorData::new(vec![2], DType::Float16, data);
-
-        let result = validator.validate("test", &output, &reference, 1, None);
+        // output fp16 [1.0, NaN] = [0x3C00, 0x7E00] against a finite reference [1.0, 1.0]
+        let f16 = |bits: [u16; 2]| {
+            let data: Vec<u8> = bits.iter().flat_map(|b| b.to_le_bytes()).collect();
+            TensorData::new(vec![2], DType::Float16, data)
+        };
+        let output = f16([0x3C00, 0x7E00]);
+        let result = validator.validate("test", &output, &f16([0x3C00, 0x3C00]), 1, None);
         assert!(!result.passed);
         assert!(result
             .failures
             .iter()
             .any(|f| f.kind == FailureKind::NaNDetected));
+        // The same NaN in the reference: a correct, NaN-propagating output.
+        let result = validator.validate("test", &output, &f16([0x3C00, 0x7E00]), 1, None);
+        assert!(result.passed, "{:?}", result.failures);
+    }
+
+    // ---- NaN/Inf compared element-wise with the reference (#84, #93) ----
+
+    fn no_nan_inf_checks() -> ValidationConfig {
+        ValidationConfig {
+            check_nan: false,
+            check_inf: false,
+            ..ValidationConfig::default()
+        }
+    }
+
+    #[test]
+    fn nan_matching_reference_nan_passes_with_default_checks() {
+        let v = Validator::new(ValidationConfig::default());
+        let x = make_f32_tensor(
+            vec![4],
+            vec![1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+        );
+        let result = v.validate("identity", &x, &x, 1, None);
+        assert!(result.passed, "{:?}", result.failures);
+        assert_eq!(result.max_diff, 0.0);
+        let stats = result.error_stats.unwrap();
+        assert_eq!((stats.num_exceeding, stats.max_ulp), (0, 0));
+    }
+
+    #[test]
+    fn nan_output_against_finite_reference_fails_even_with_check_nan_off() {
+        let v = Validator::new(no_nan_inf_checks());
+        let out = make_f32_tensor(vec![3], vec![1.0, f32::NAN, 3.0]);
+        let reference = make_f32_tensor(vec![3], vec![1.0, 2.0, 3.0]);
+        let result = v.validate("test", &out, &reference, 1, None);
+        assert!(!result.passed);
+        assert_eq!(result.failures[0].kind, FailureKind::ToleranceExceeded);
+        assert_eq!(result.failures[0].index, Some(1));
+        assert!(result.max_diff.is_finite());
+    }
+
+    #[test]
+    fn finite_output_against_nan_reference_fails_unless_nan_policy_any() {
+        // relu written as where(x > 0, x, 0) maps NaN to 0; np.maximum propagates it.
+        let out = make_f32_tensor(vec![2], vec![0.0, 1.0]);
+        let reference = make_f32_tensor(vec![2], vec![f32::NAN, 1.0]);
+        let strict = Validator::new(ValidationConfig::default());
+        let result = strict.validate("relu", &out, &reference, 1, None);
+        assert!(!result.passed);
+        assert!(result.failures[0]
+            .message
+            .contains("Non-finite mismatch at index 0"));
+
+        let any = Validator::new(ValidationConfig {
+            nan_policy: NanPolicy::Any,
+            ..ValidationConfig::default()
+        });
+        let result = any.validate("relu", &out, &reference, 1, None);
+        assert!(result.passed, "{:?}", result.failures);
+        // "any" only relaxes positions where the reference is NaN.
+        let bad = make_f32_tensor(vec![2], vec![0.0, f32::NAN]);
+        assert!(!any.validate("relu", &bad, &reference, 1, None).passed);
+    }
+
+    #[test]
+    fn same_infinity_passes_opposite_infinity_fails() {
+        for cfg in [ValidationConfig::default(), no_nan_inf_checks()] {
+            let v = Validator::new(cfg);
+            let pos = make_f32_tensor(vec![1], vec![f32::INFINITY]);
+            let neg = make_f32_tensor(vec![1], vec![f32::NEG_INFINITY]);
+            let one = make_f32_tensor(vec![1], vec![1.0]);
+            assert!(v.validate("t", &pos, &pos, 1, None).passed);
+            assert!(!v.validate("t", &pos, &neg, 1, None).passed);
+            assert!(!v.validate("t", &pos, &one, 1, None).passed);
+            assert!(!v.validate("t", &one, &pos, 1, None).passed);
+        }
+    }
+
+    #[test]
+    fn inf_check_reports_only_unmatched_infinities() {
+        let v = Validator::new(ValidationConfig::default());
+        let out = make_f32_tensor(vec![3], vec![f32::INFINITY, 2.0, f32::NEG_INFINITY]);
+        let reference = make_f32_tensor(vec![3], vec![f32::INFINITY, 2.0, 3.0]);
+        let result = v.validate("t", &out, &reference, 1, None);
+        let inf: Vec<_> = result
+            .failures
+            .iter()
+            .filter(|f| f.kind == FailureKind::InfDetected)
+            .collect();
+        assert_eq!(inf.len(), 1);
+        assert_eq!(inf[0].index, Some(2));
+    }
+
+    #[test]
+    fn oracle_path_compares_nan_and_inf_with_the_fp64_reference() {
+        let v = Validator::new(ValidationConfig::default());
+        let out = make_f32_tensor(vec![3], vec![f32::NAN, f32::INFINITY, 1.0]);
+        let good = make_f64_tensor(vec![3], vec![f64::NAN, f64::INFINITY, 1.0]);
+        assert!(v.validate("t", &out, &good, 1, None).passed);
+        let finite = make_f64_tensor(vec![3], vec![0.5, f64::INFINITY, 1.0]);
+        let result = v.validate("t", &out, &finite, 1, None);
+        assert!(!result.passed);
+        assert!(result
+            .failures
+            .iter()
+            .any(|f| f.kind == FailureKind::NaNDetected && f.index == Some(0)));
+    }
+
+    #[test]
+    fn no_nan_and_no_inf_invariants_reject_any_non_finite_output() {
+        let v = Validator::new(ValidationConfig::default());
+        let x = make_f32_tensor(vec![3], vec![1.0, f32::NAN, f32::INFINITY]);
+        assert!(v.validate("t", &x, &x, 1, None).passed);
+        let strict = InvariantConfig {
+            no_nan: true,
+            no_inf: true,
+            ..InvariantConfig::default()
+        };
+        let result = v.validate("t", &x, &x, 1, Some(&strict));
+        assert!(!result.passed);
+        let idx: Vec<_> = result.failures.iter().map(|f| f.index).collect();
+        assert_eq!(idx, vec![Some(1), Some(2)]);
+        assert!(result
+            .failures
+            .iter()
+            .all(|f| f.kind == FailureKind::InvariantViolation));
     }
 }

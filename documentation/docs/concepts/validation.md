@@ -38,9 +38,9 @@ graph TD
 
 1. **Shape check** -- The output shape must exactly match the reference shape. A mismatch produces a `ShapeMismatch` failure and skips all remaining checks.
 2. **DType check** -- The output dtype must exactly match the reference dtype. A mismatch produces a `DTypeMismatch` failure and skips remaining checks.
-3. **Value comparison** -- Each element is compared using the absolute tolerance for the tensor's dtype: `|output[i] - reference[i]| <= tolerance`. Both the max absolute diff and max relative diff are tracked across all elements. The first element that exceeds tolerance is reported.
-4. **NaN check** -- If `check_nan` is enabled (default: true), the output is scanned for NaN values. The first occurrence is reported as a `NaNDetected` failure.
-5. **Inf check** -- If `check_inf` is enabled (default: true), the output is scanned for Inf values. The first occurrence is reported as an `InfDetected` failure.
+3. **Value comparison** -- Each element is compared using the absolute tolerance for the tensor's dtype: `|output[i] - reference[i]| <= tolerance`. NaN and Inf are compared element-wise with the reference (see [NaN and Inf](#nan-and-inf)). Both the max absolute diff and max relative diff are tracked across all elements. The first failing element is reported.
+4. **NaN check** -- If `check_nan` is enabled (default: true), the first NaN in the output **where the reference is not NaN** is reported as a `NaNDetected` failure.
+5. **Inf check** -- If `check_inf` is enabled (default: true), the first Inf in the output **where the reference is not the same Inf** is reported as an `InfDetected` failure.
 6. **Invariant checks** -- Op-specific invariants are enforced (non-negative, shape preserved, etc.). See [Invariant Checks](#invariant-checks) below.
 
 ---
@@ -125,20 +125,42 @@ print(f"Max relative diff: {result.max_rel_diff:.2e}")
 
 ---
 
-## NaN and Inf Detection
+## NaN and Inf
 
-NaN and Inf detection are independent checks that run after the value comparison.
+NaN and Inf are compared element-wise with the fp64 reference. With `o` the
+output and `r` the reference at the same index:
+
+| Reference `r` | Output `o` passes when | Otherwise |
+|---|---|---|
+| NaN | `o` is NaN (`nan_policy = "propagate"`, the default), or always (`nan_policy = "any"`) | `ToleranceExceeded` ("Non-finite mismatch") |
+| +Inf / -Inf | `o` is the same infinity | `ToleranceExceeded`, plus `InfDetected` if `o` is an Inf |
+| finite | `o` is finite and within tolerance | `ToleranceExceeded`, plus `NaNDetected` / `InfDetected` |
+
+So a kernel that propagates NaN and Inf exactly like its reference passes on
+adversarial inputs, and a NaN or Inf where the reference is finite always
+fails, whether or not `check_nan` / `check_inf` are on. Those two settings add
+the specific `NaNDetected` / `InfDetected` failure kind on top.
 
 | Setting | Config key | Default | Behavior |
 |---------|-----------|:-------:|----------|
-| **NaN detection** | `check_nan` | `true` | Scans output for NaN values; reports first occurrence |
-| **Inf detection** | `check_inf` | `true` | Scans output for Inf values; reports first occurrence |
+| **NaN detection** | `check_nan` | `true` | Reports the first NaN in the output where the reference is not NaN |
+| **Inf detection** | `check_inf` | `true` | Reports the first Inf in the output where the reference is not the same Inf |
+| **NaN policy** | `nan_policy` | `"propagate"` | Where the reference is NaN: `"propagate"` requires NaN in the output, `"any"` accepts any value |
 
 ```toml title="gpuemu.toml"
 [validation]
 check_nan = true
 check_inf = true
+nan_policy = "propagate"
+
+[[ops]]
+name = "my_relu"            # maps NaN to 0 on purpose; the reference propagates it
+reference = "scripts/ref_relu.py"
+nan_policy = "any"          # per-op override
 ```
+
+To reject **any** NaN or Inf in an op's output, even where the reference has
+one, use the `no_nan` / `no_inf` [invariants](#invariant-checks).
 
 !!! warning "First occurrence only"
     For performance, NaN and Inf detection reports only the **first** occurrence. If you need to find all occurrences, inspect the raw output tensor after a failure.
@@ -155,8 +177,8 @@ Invariants are op-specific properties that the output must satisfy, independent 
 |-----------|-----------|-------------|
 | **Non-negative** | `non_negative` | Every element in the output must be >= 0. Reports the first negative value. |
 | **Shape preserved** | `shape_preserved` | The output shape must match the primary input shape. Useful for element-wise ops. |
-| **No NaN** | `no_nan` | Equivalent to the global `check_nan`, but configured per-op. |
-| **No Inf** | `no_inf` | Equivalent to the global `check_inf`, but configured per-op. |
+| **No NaN** | `no_nan` | Any NaN in the output fails, regardless of the reference (stricter than `check_nan`). |
+| **No Inf** | `no_inf` | Any Inf in the output fails, regardless of the reference (stricter than `check_inf`). |
 
 ### Configuration example
 
@@ -208,8 +230,8 @@ Each validation failure carries a `FailureKind` that identifies the category of 
 | Failure Kind | Description | Includes index? | Includes expected/actual? |
 |-------------|-------------|:---------------:|:-------------------------:|
 | `ToleranceExceeded` | Element-wise difference exceeds the configured tolerance | Yes | Yes |
-| `NaNDetected` | NaN found in the output tensor | Yes | No |
-| `InfDetected` | Inf found in the output tensor | Yes | No |
+| `NaNDetected` | NaN in the output where the reference is not NaN | Yes | Expected only |
+| `InfDetected` | Inf in the output where the reference is not the same Inf | Yes | Yes |
 | `ShapeMismatch` | Output shape does not match reference shape | No | No |
 | `DTypeMismatch` | Output dtype does not match reference dtype | No | No |
 | `InvariantViolation` | An invariant check failed (non-negative, shape preserved, etc.) | Sometimes | Sometimes |

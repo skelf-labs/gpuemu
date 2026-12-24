@@ -69,10 +69,12 @@ have no daemon. Use `gpuemu_client` directly when you need the raw `Client`.
 
 `value_distribution` is `"regular"` by default, as in the client.
 `"boundary"` adds zeros, ±1, tiny and large magnitudes; `"adversarial"` mixes
-in NaN and ±Inf. The daemon's `check_nan` and `check_inf` settings (on by
-default) flag any non-finite output, even one that matches a reference which
-propagates the NaN. For ops where propagating NaN is correct, set them to
-`false` in `gpuemu.toml` before you use adversarial inputs.
+in NaN and ±Inf. The daemon compares NaN and Inf element-wise with the
+reference: a kernel that propagates them exactly like its reference passes, and
+a NaN or Inf where the reference is finite fails. If your op's NaN behaviour
+legitimately differs from its reference (say, a ReLU that maps NaN to 0), set
+`nan_policy = "any"` on that op in `gpuemu.toml`; see
+[Validation](../concepts/validation.md#nan-and-inf).
 
 ## In CI
 

@@ -60,9 +60,9 @@ results = client.fuzz_op_client_side(
     "flash_attention",
     run_op=lambda inputs: my_flash_attn(inputs["q"], inputs["k"], inputs["v"]),
     iterations=100,
-    # value_distribution="adversarial" raises recall (P3: 99%) but also fails
-    # correct kernels that propagate NaN inputs (P3: 94% of control cases).
-    # Use it for triage, not as a CI gate.
+    # value_distribution="adversarial" raises recall (P3: 99%). P3 also flagged
+    # 94% of control cases, measured before NaN/Inf were compared with the
+    # reference; not yet re-measured, so use it for triage, not as a CI gate.
 )
 
 print(f"Passed: {results.passed}/{results.total}")

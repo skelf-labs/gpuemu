@@ -10,6 +10,7 @@ CLI, config and wire protocol between minor releases.
 ### Added
 
 - CI: cargo-deny checks RustSec advisories, licences and sources on the locked dependency graph on pull requests and weekly (#47).
+- `nan_policy` (`"propagate"` | `"any"`) in `[validation]` and per op: what a NaN in the reference requires of the output (#84)
 
 ### Changed
 
@@ -26,6 +27,9 @@ CLI, config and wire protocol between minor releases.
 ### Fixed
 
 - vscode-gpuemu: working ESLint flat config; eslint 9+/typescript-eslint 8 (#96)
+- NaN and Inf checks compare against the reference, so a kernel that propagates NaN like its reference is no longer flagged (#93)
+- Validator: NaN and Inf are compared element-wise with the reference; matching NaN/Inf no longer fail a correct kernel, and a NaN output no longer passes when `check_nan` is off (#84)
+- The per-op `no_nan` / `no_inf` invariants were parsed but never checked; they now fail on any NaN / Inf in the output, regardless of the reference
 
 ## [0.1.0] - 2026-12-24
 

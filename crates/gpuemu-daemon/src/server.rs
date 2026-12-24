@@ -51,6 +51,9 @@ fn op_validator(
     for (dtype, tol) in &op.tolerances {
         cfg.tolerances.insert(dtype.clone(), *tol);
     }
+    if let Some(policy) = op.nan_policy {
+        cfg.nan_policy = policy;
+    }
     Validator::new(cfg)
 }
 
@@ -1843,6 +1846,7 @@ json.dump(encode_tensor(result), sys.stdout)
             op_script: None,
             frameworks: Vec::new(),
             tolerances: HashMap::new(),
+            nan_policy: None,
             invariants: InvariantConfig::default(),
         });
 
@@ -1946,6 +1950,117 @@ json.dump(encode_tensor(result), sys.stdout)
                 assert!(summary.lint_results.is_empty());
             }
             other => panic!("expected CiRunComplete, got: {:?}", other),
+        }
+    }
+
+    /// #93: adversarial inputs (NaN, ±Inf) through the real request path. An
+    /// op that returns its input unchanged matches a reference that does the
+    /// same, so it passes under the default `check_nan`/`check_inf`; an op that
+    /// writes NaN where the reference is finite is still `NaNDetected`.
+    #[tokio::test]
+    async fn adversarial_identity_passes_and_nan_where_reference_is_finite_fails() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let script_path = tmp.path().join("ref_identity.py");
+        std::fs::write(
+            &script_path,
+            r#"import sys, json, base64, numpy as np
+payload = json.load(sys.stdin)
+t = payload["inputs"]["x"]
+arr = np.frombuffer(base64.b64decode(t["data"]), dtype=np.dtype(t["dtype"])).reshape(t["shape"])
+json.dump({"shape": list(arr.shape), "dtype": str(arr.dtype),
+           "data": base64.b64encode(np.ascontiguousarray(arr).tobytes()).decode()}, sys.stdout)
+"#,
+        )
+        .unwrap();
+        let storage = Storage::open(tmp.path().join("test.db")).unwrap();
+        let mut config = GpuemuConfig::default();
+        assert!(config.validation.check_nan && config.validation.check_inf);
+        config.ops.push(OpConfig {
+            name: "identity".to_string(),
+            module: None,
+            reference: script_path.display().to_string(),
+            input_names: vec!["x".to_string()],
+            execution_mode: gpuemu_common::config::ExecutionMode::ClientSide,
+            op_script: None,
+            frameworks: Vec::new(),
+            tolerances: HashMap::new(),
+            nan_policy: None,
+            invariants: InvariantConfig::default(),
+        });
+        let state = Arc::new(RwLock::new(ServerState::new(storage, config)));
+
+        let fuzz_config = gpuemu_common::types::FuzzConfig {
+            seed: 7,
+            value_distribution: gpuemu_common::types::ValueDistribution::Adversarial,
+            ..Default::default()
+        };
+        let cases = match handle_request(
+            Request::GetTestBatch {
+                op_name: "identity".to_string(),
+                fuzz_config,
+                count: 8,
+            },
+            state.clone(),
+        )
+        .await
+        {
+            Response::TestBatch { cases } => cases,
+            other => panic!("expected TestBatch, got {:?}", other),
+        };
+        assert_eq!(cases.len(), 8);
+
+        let submit = |inputs: HashMap<String, TensorData>, output: TensorData, seed: u64| {
+            handle_request(
+                Request::SubmitOutput {
+                    op_name: "identity".to_string(),
+                    inputs,
+                    output,
+                    seed,
+                    kwargs: HashMap::new(),
+                },
+                state.clone(),
+            )
+        };
+        let mut saw_non_finite = false;
+        for case in &cases {
+            let x = case.inputs["x"].clone();
+            if x.dtype == DType::Float32 {
+                let vals = crate::validator::bytemuck_cast_slice::<f32>(&x.data);
+                saw_non_finite |= vals.iter().any(|v| !v.is_finite());
+            }
+            match submit(case.inputs.clone(), x, case.seed).await {
+                Response::SubmitResult { result } => {
+                    assert!(result.passed, "identity failed: {:?}", result.failures)
+                }
+                other => panic!("expected SubmitResult, got {:?}", other),
+            }
+        }
+        assert!(saw_non_finite, "adversarial batch had no NaN/Inf inputs");
+
+        // NaN written over a finite input value: still caught.
+        let case = cases
+            .iter()
+            .find(|c| {
+                c.inputs["x"].dtype == DType::Float32
+                    && crate::validator::bytemuck_cast_slice::<f32>(&c.inputs["x"].data)
+                        .iter()
+                        .any(|v| v.is_finite())
+            })
+            .expect("an f32 case with a finite value");
+        let mut out = case.inputs["x"].clone();
+        let vals = crate::validator::bytemuck_cast_slice_mut::<f32>(&mut out.data);
+        let i = vals.iter().position(|v| v.is_finite()).unwrap();
+        vals[i] = f32::NAN;
+        match submit(case.inputs.clone(), out, case.seed).await {
+            Response::SubmitResult { result } => {
+                assert!(!result.passed);
+                assert!(result
+                    .failures
+                    .iter()
+                    .any(|f| f.kind == gpuemu_common::types::FailureKind::NaNDetected
+                        && f.index == Some(i)));
+            }
+            other => panic!("expected SubmitResult, got {:?}", other),
         }
     }
 }

@@ -13,6 +13,7 @@ version = "0.1.0"
 dtypes = ["float32", "float16"]
 check_nan = true
 check_inf = true
+# nan_policy = "propagate"  # NaN in the reference must be NaN in the output; "any" accepts anything there
 # seed = 12345  # Uncomment for deterministic testing
 
 [validation.tolerances]

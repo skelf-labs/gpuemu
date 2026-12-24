@@ -42,6 +42,11 @@ DEFAULT_ITERATIONS = 50
 _MAX_LISTED = 5
 
 
+def _num(x) -> str:
+    # The daemon's JSON carries a non-finite diff as null.
+    return "n/a" if x is None else f"{x:.3g}"
+
+
 def pytest_addoption(parser):
     group = parser.getgroup("gpuemu", "gpuemu kernel checks")
     group.addoption("--gpuemu-seed", type=int, default=None,
@@ -87,9 +92,9 @@ class KernelChecker:
         ``--gpuemu-iterations``; ``seed`` to ``--gpuemu-seed``, else a new one.
         ``value_distribution`` is ``"regular"`` (the client's default),
         ``"boundary"`` or ``"adversarial"``. Adversarial inputs contain NaN and
-        Inf; with the daemon's default ``check_nan``/``check_inf`` settings an
-        output that propagates them is flagged even when it matches the
-        reference, so set those to ``false`` in ``gpuemu.toml`` for such ops.
+        Inf; the daemon compares them element-wise with the reference, so an
+        output that propagates them like the reference passes and a NaN or Inf
+        where the reference is finite fails.
         Returns a summary (``seed``, ``total``, ``passed``) when every case passes.
         """
         master = seed if seed is not None else self.seed
@@ -108,8 +113,8 @@ class KernelChecker:
             result = self.client.submit_output(op, case["inputs"], out, case["seed"])
             if not result.passed:
                 kinds = sorted({str(f.get("kind", "?")) for f in result.failures}) or ["mismatch"]
-                failures.append((case, f"{', '.join(kinds)}; max abs diff {result.max_diff:.3g}, "
-                                       f"max rel diff {result.max_rel_diff:.3g}"))
+                failures.append((case, f"{', '.join(kinds)}; max abs diff {_num(result.max_diff)}, "
+                                       f"max rel diff {_num(result.max_rel_diff)}"))
         if failures:
             raise KernelCheckFailed(self._message(op, master, len(cases), failures, value_distribution))
         return {"seed": master, "total": len(cases), "passed": len(cases)}

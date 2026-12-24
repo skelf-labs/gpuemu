@@ -48,7 +48,7 @@ Last checked: 2026-12-17.
 | Claim | Where stated | Evidence | Command | Commit | Hardware |
 |---|---|---|---|---|---|
 | boundary: 78% recall (62/80) at 0% control FP (0/128) | README research table; crate and Python READMEs; docs `index.md`, `the-evidence.md`, `the-industry-impact.md` | [`receipts/paper/p3_strategies_table2.csv`](receipts/paper/p3_strategies_table2.csv) (P3 Table 2) | run `run-20260611-101922-4dcac1`, 7 strategies × 26 ops × 8 iterations | receipt `a7dc75d` | Paper (GPU): RTX 3060 |
-| adversarial: 99% recall (79/80) but 94% control FP (120/128) | README (research table, own-kernel example comment, "What doesn't work yet"); same docs | same file | as above | as above | as above |
+| adversarial: 99% recall (79/80) but 94% control FP (120/128). Measured on the validator before NaN/Inf were compared with the reference (#93); the control FP rate is stale until re-measured (skelf-labs/gpuemu-corpus#33) | README (research table, own-kernel example comment, "What doesn't work yet"); same docs | same file | as above | as above | as above |
 | nan_injected 94%/73%; single_dtype_f32 74%/0%; single_dtype_f16 74%/2%; default 71%/0%; regular 64%/0% | docs `the-evidence.md` | same file | as above | as above | as above |
 | `regular` catches 0% of the two softmax tail-mask bugs; `boundary` catches 100% and 62% | README research table; docs `the-problem.md`, `the-evidence.md`, `frontier-lab-kernel-team.md` | [`receipts/paper/p3_shape_dependent_table3.csv`](receipts/paper/p3_shape_dependent_table3.csv) (P3 Table 3) | as above | receipt `48092a4` | as above |
 

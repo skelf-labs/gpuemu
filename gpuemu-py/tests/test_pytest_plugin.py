@@ -17,6 +17,26 @@ def test_identity_kernel(gpuemu):
     assert summary["passed"] == summary["total"] == 8
 """
 
+# #93: adversarial inputs carry NaN and ±Inf; an op that propagates them exactly
+# like its reference passes under the daemon's default check_nan/check_inf.
+ADVERSARIAL = """
+def test_identity_kernel_on_adversarial_inputs(gpuemu):
+    summary = gpuemu.assert_kernel_ok("identity", run_op=lambda inputs: inputs["input"],
+                                      iterations=8, value_distribution="adversarial")
+    assert summary["passed"] == summary["total"] == 8
+"""
+
+# ... and a kernel that turns finite inputs into NaN is still caught.
+NAN_WHERE_FINITE = """
+import numpy as np
+def test_kernel_that_writes_nan(gpuemu):
+    def run_op(inputs):
+        out = np.array(inputs["input"], copy=True)
+        out[np.isfinite(out)] = np.nan
+        return out
+    gpuemu.assert_kernel_ok("identity", run_op=run_op, iterations=4, value_distribution="adversarial")
+"""
+
 BUGGY = """
 def test_buggy_kernel(gpuemu):
     gpuemu.assert_kernel_ok("identity", run_op=lambda inputs: inputs["input"] + 1.0, iterations=4)
@@ -58,6 +78,18 @@ def test_no_daemon_skips_with_a_reason(tmp_path):
 def test_correct_kernel_passes(tmp_path, daemon):  # noqa: F811
     res = _pytest(tmp_path, GOOD, f"--gpuemu-socket={daemon}")
     assert res.returncode == 0 and "1 passed" in res.stdout, res.stdout + res.stderr
+
+
+@pytest.mark.skipif(DAEMON is None, reason="gpuemu-daemon binary not built")
+def test_adversarial_identity_passes_with_default_nan_inf_checks(tmp_path, daemon):  # noqa: F811
+    res = _pytest(tmp_path, ADVERSARIAL, f"--gpuemu-socket={daemon}", "--gpuemu-seed=7")
+    assert res.returncode == 0 and "1 passed" in res.stdout, res.stdout + res.stderr
+
+
+@pytest.mark.skipif(DAEMON is None, reason="gpuemu-daemon binary not built")
+def test_nan_where_reference_is_finite_still_fails(tmp_path, daemon):  # noqa: F811
+    res = _pytest(tmp_path, NAN_WHERE_FINITE, f"--gpuemu-socket={daemon}", "--gpuemu-seed=7")
+    assert res.returncode == 1 and "NaNDetected" in res.stdout, res.stdout + res.stderr
 
 
 @pytest.mark.skipif(DAEMON is None, reason="gpuemu-daemon binary not built")
