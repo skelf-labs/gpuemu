@@ -7,6 +7,10 @@ CLI, config and wire protocol between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- CI: cargo-deny checks RustSec advisories, licences and sources on the locked dependency graph on pull requests and weekly (#47).
+
 ### Changed
 
 - The MkDocs user docs are published to GitHub Pages at
