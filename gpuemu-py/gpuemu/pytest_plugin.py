@@ -108,13 +108,13 @@ class KernelChecker:
             try:
                 out = np.asarray(run_op(case["inputs"]))
             except Exception as e:  # the kernel itself raised
-                failures.append((case, f"run_op raised {type(e).__name__}: {e}"))
+                failures.append((case, f"run_op raised {type(e).__name__}: {e}", False))
                 continue
             result = self.client.submit_output(op, case["inputs"], out, case["seed"])
             if not result.passed:
                 kinds = sorted({str(f.get("kind", "?")) for f in result.failures}) or ["mismatch"]
                 failures.append((case, f"{', '.join(kinds)}; max abs diff {_num(result.max_diff)}, "
-                                       f"max rel diff {_num(result.max_rel_diff)}"))
+                                       f"max rel diff {_num(result.max_rel_diff)}", result.repro_info is not None))
         if failures:
             raise KernelCheckFailed(self._message(op, master, len(cases), failures, value_distribution))
         return {"seed": master, "total": len(cases), "passed": len(cases)}
@@ -122,10 +122,12 @@ class KernelChecker:
     def _message(self, op, master, total, failures, distribution) -> str:
         lines = [f"gpuemu: {op} failed {len(failures)} of {total} cases "
                  f"(master seed {master}, {distribution} inputs)"]
-        for case, why in failures[:_MAX_LISTED]:
+        for case, why, reproducible in failures[:_MAX_LISTED]:
             shapes = {k: list(np.shape(v)) for k, v in case["inputs"].items()}
             lines.append(f"  case seed {case['seed']}: dtype {case['dtype']}, shape {case['shape']}, "
                          f"layout {case['layout']}, inputs {shapes}: {why}")
+            if reproducible:
+                lines.append(f"    Reproduce these inputs: gpuemu reproduce {case['seed']}")
         if len(failures) > _MAX_LISTED:
             lines.append(f"  ... and {len(failures) - _MAX_LISTED} more")
         lines.append(f"Replay this check: pytest --gpuemu-seed {master} <this test>")
