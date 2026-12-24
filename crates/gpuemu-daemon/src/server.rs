@@ -1,7 +1,7 @@
 //! NNG-based IPC server for the gpuemu daemon.
 
 use crate::executor::{Executor, ExecutorConfig};
-use crate::fuzzer::{regenerate_test_case, Fuzzer};
+use crate::fuzzer::{regenerate_test_case, serialize_input_snapshot, Fuzzer, TestCase};
 use crate::storage::Storage;
 use crate::validator::Validator;
 use anyhow::{Context, Result};
@@ -11,12 +11,13 @@ use gpuemu_common::protocol::{
     TestCaseData, PROTOCOL_VERSION,
 };
 use gpuemu_common::types::{
-    ArtifactDiffSummary, BaselineComparison, CiRunSummary, DType, LayoutType, TensorData,
-    ValidationResult,
+    ArtifactDiffSummary, BaselineComparison, CiRunSummary, DType, FuzzConfig, LayoutType,
+    ReproductionInfo, TensorData, ValidationResult,
 };
 use nng::options::Options;
 use nng::{Protocol, Socket};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::mem::size_of;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -211,6 +212,98 @@ fn f32_to_bf16_bits(val: f32) -> u16 {
     }
 }
 
+// Bound memory retained for generated cases whose clients never submit output.
+const CLIENT_CASE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const CLIENT_CASE_CACHE_ENTRIES: usize = 256;
+
+struct ClientCase {
+    op_name: String,
+    case: TestCase,
+    config: FuzzConfig,
+    bytes: usize,
+}
+
+struct ClientCaseCache {
+    cases: VecDeque<ClientCase>,
+    bytes: usize,
+    max_bytes: usize,
+    max_entries: usize,
+}
+
+impl ClientCaseCache {
+    fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self {
+            cases: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+            max_entries,
+        }
+    }
+
+    fn remember(&mut self, op_name: &str, case: &TestCase, config: &FuzzConfig) {
+        let config_bytes = serde_json::to_vec(config).map_or(0, |bytes| bytes.len());
+        let bytes = op_name.len()
+            + config_bytes
+            + (case.shape.len() + case.strides.len()) * size_of::<usize>()
+            + case
+                .inputs
+                .iter()
+                .map(|(name, tensor)| {
+                    name.len()
+                        + tensor.data.len()
+                        + (tensor.shape.len() + tensor.strides.len()) * size_of::<usize>()
+                })
+                .sum::<usize>();
+        if bytes > self.max_bytes || self.max_entries == 0 {
+            return;
+        }
+        while self.bytes + bytes > self.max_bytes || self.cases.len() >= self.max_entries {
+            if let Some(old) = self.cases.pop_front() {
+                self.bytes -= old.bytes;
+            }
+        }
+        self.cases.push_back(ClientCase {
+            op_name: op_name.to_string(),
+            case: case.clone(),
+            config: config.clone(),
+            bytes,
+        });
+        self.bytes += bytes;
+    }
+
+    fn repro_info(
+        &self,
+        op_name: &str,
+        seed: u64,
+        inputs: &HashMap<String, TensorData>,
+    ) -> Option<ReproductionInfo> {
+        let cached = self.cases.iter().rev().find(|entry| {
+            entry.op_name == op_name
+                && entry.case.seed == seed
+                && entry.case.inputs.len() == inputs.len()
+                && entry.case.inputs.iter().all(|(name, generated)| {
+                    inputs.get(name).is_some_and(|submitted| {
+                        // Python materializes contiguous arrays and sends byte
+                        // strides; the fuzzer uses element strides. Match the
+                        // logical payload, then snapshot the submitted tensors.
+                        generated.shape == submitted.shape
+                            && generated.dtype == submitted.dtype
+                            && generated.data == submitted.data
+                    })
+                })
+        })?;
+        Some(ReproductionInfo {
+            seed,
+            fuzz_config: Some(cached.config.clone()),
+            shape: cached.case.shape.clone(),
+            strides: cached.case.strides.clone(),
+            dtype: cached.case.dtype,
+            layout: cached.case.layout,
+            input_snapshot: serialize_input_snapshot(inputs),
+        })
+    }
+}
+
 /// Server state shared across handlers.
 pub struct ServerState {
     /// Storage for validation results.
@@ -226,6 +319,7 @@ pub struct ServerState {
     pub last_ci_summary: Option<CiRunSummary>,
     /// Shutdown signal.
     pub shutdown_requested: bool,
+    client_cases: ClientCaseCache,
 }
 
 impl ServerState {
@@ -243,6 +337,7 @@ impl ServerState {
             start_time: Instant::now(),
             last_ci_summary: None,
             shutdown_requested: false,
+            client_cases: ClientCaseCache::new(CLIENT_CASE_CACHE_BYTES, CLIENT_CASE_CACHE_ENTRIES),
         }
     }
 }
@@ -1632,6 +1727,12 @@ async fn handle_request(request: Request, state: Arc<RwLock<ServerState>>) -> Re
             let mut fuzzer = Fuzzer::new(fuzz_config.clone());
             let test_case = fuzzer.next_test_case(&input_names);
 
+            state
+                .write()
+                .await
+                .client_cases
+                .remember(&op_name, &test_case, &fuzz_config);
+
             Response::TestCase {
                 seed: test_case.seed,
                 inputs: test_case.inputs,
@@ -1671,6 +1772,11 @@ async fn handle_request(request: Request, state: Arc<RwLock<ServerState>>) -> Re
 
             for _ in 0..count {
                 let test_case = fuzzer.next_test_case(&input_names);
+                state
+                    .write()
+                    .await
+                    .client_cases
+                    .remember(&op_name, &test_case, &fuzz_config);
                 cases.push(TestCaseData {
                     seed: test_case.seed,
                     inputs: test_case.inputs,
@@ -1731,6 +1837,12 @@ async fn handle_request(request: Request, state: Arc<RwLock<ServerState>>) -> Re
                 .validate(&op_name, &output, &reference, seed, invariants);
             enforce_shape_preserved(&mut result, &output, &inputs, op_config);
 
+            if !result.passed {
+                if let Some(repro) = state_read.client_cases.repro_info(&op_name, seed, &inputs) {
+                    result = result.with_repro_info(repro);
+                }
+            }
+
             // Store result
             drop(state_read);
             let state_write = state.write().await;
@@ -1757,6 +1869,86 @@ mod tests {
     use nng::options::Options;
     use std::collections::HashMap;
     use std::time::Duration;
+
+    fn cached_case(seed: u64, value: f32) -> TestCase {
+        TestCase {
+            seed,
+            shape: vec![1],
+            strides: vec![1],
+            dtype: DType::Float32,
+            layout: LayoutType::Contiguous,
+            inputs: HashMap::from([(
+                "input".to_string(),
+                TensorData::new(vec![1], DType::Float32, value.to_le_bytes().to_vec()),
+            )]),
+        }
+    }
+
+    #[test]
+    fn client_case_cache_matches_op_seed_and_exact_payload() {
+        let config = FuzzConfig::with_seed(7);
+        let first = cached_case(42, 1.0);
+        let second = cached_case(42, 2.0);
+        let mut cache = ClientCaseCache::new(4096, 4);
+        cache.remember("first", &first, &config);
+        cache.remember("first", &second, &FuzzConfig::with_seed(8));
+        cache.remember("second", &first, &FuzzConfig::with_seed(9));
+
+        let repro = cache.repro_info("first", 42, &first.inputs).unwrap();
+        assert_eq!(repro.fuzz_config.unwrap().seed, 7);
+        let repro = cache.repro_info("first", 42, &second.inputs).unwrap();
+        assert_eq!(repro.fuzz_config.unwrap().seed, 8);
+        let repro = cache.repro_info("second", 42, &first.inputs).unwrap();
+        assert_eq!(repro.fuzz_config.unwrap().seed, 9);
+        assert!(cache.repro_info("unknown", 42, &first.inputs).is_none());
+        assert!(cache.repro_info("first", 43, &first.inputs).is_none());
+        assert!(cache.repro_info("second", 42, &second.inputs).is_none());
+        let mut changed = first.inputs.clone();
+        changed.get_mut("input").unwrap().shape = vec![1, 1];
+        assert!(cache.repro_info("first", 42, &changed).is_none());
+        changed = first.inputs.clone();
+        changed.get_mut("input").unwrap().dtype = DType::Int32;
+        assert!(cache.repro_info("first", 42, &changed).is_none());
+        assert!(cache.repro_info("first", 42, &HashMap::new()).is_none());
+        let mut submitted = first.inputs.clone();
+        submitted.get_mut("input").unwrap().strides = vec![4];
+        let repro = cache.repro_info("first", 42, &submitted).unwrap();
+        let reproduced = regenerate_test_case(&repro, &["input"]);
+        assert_eq!(reproduced.inputs["input"].strides, vec![4]);
+        assert_eq!(reproduced.inputs["input"].data, first.inputs["input"].data);
+    }
+
+    #[test]
+    fn client_case_cache_bounds_entries_and_bytes() {
+        let config = FuzzConfig::with_seed(7);
+        let first = cached_case(1, 1.0);
+        let second = cached_case(2, 2.0);
+        let mut cache = ClientCaseCache::new(4096, 1);
+        cache.remember("identity", &first, &config);
+        let entry_bytes = cache.bytes;
+        cache.remember("identity", &second, &config);
+        assert_eq!(cache.cases.len(), 1);
+        assert!(cache.repro_info("identity", 1, &first.inputs).is_none());
+        assert!(cache.repro_info("identity", 2, &second.inputs).is_some());
+
+        let mut cache = ClientCaseCache::new(entry_bytes, 10);
+        cache.remember("identity", &first, &config);
+        cache.remember("identity", &second, &config);
+        assert_eq!(cache.cases.len(), 1);
+        assert_eq!(cache.bytes, entry_bytes);
+        assert!(cache.repro_info("identity", 1, &first.inputs).is_none());
+        let mut oversized = cached_case(3, 3.0);
+        oversized
+            .inputs
+            .get_mut("input")
+            .unwrap()
+            .data
+            .resize(entry_bytes + 1, 0);
+        cache.remember("identity", &oversized, &config);
+        assert_eq!(cache.bytes, entry_bytes);
+        assert!(cache.repro_info("identity", 2, &second.inputs).is_some());
+        assert!(cache.repro_info("identity", 3, &oversized.inputs).is_none());
+    }
 
     fn send_request(socket_path: &Path, request: &Request) -> Result<Response, String> {
         let socket = Socket::new(Protocol::Req0).map_err(|e| e.to_string())?;
