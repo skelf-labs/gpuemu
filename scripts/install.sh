@@ -1,7 +1,7 @@
 #!/bin/sh
 # gpuemu installer script
 # Usage: curl -fsSL https://raw.githubusercontent.com/skelf-labs/gpuemu/main/scripts/install.sh | sh
-# Pin a version: ... | GPUEMU_VERSION=v0.1.0 sh
+# Pin a version: ... | GPUEMU_VERSION=v0.2.0 sh
 # Downloads the archive for this platform from the skelf-labs/gpuemu GitHub
 # Releases, verifies it against the release's SHA256SUMS.txt, and installs
 # `gpuemu` and `gpuemu-daemon` into $GPUEMU_INSTALL_DIR/bin (default ~/.gpuemu/bin).

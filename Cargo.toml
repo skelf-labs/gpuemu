@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["Dipankar Sarkar <25072+dipankar@users.noreply.github.com>"]
@@ -54,8 +54,8 @@ zstd = "0.13"
 clap = { version = "4", features = ["derive"] }
 
 # Internal crates (version required so `cargo publish` can rewrite the path dep)
-gpuemu-common = { path = "crates/gpuemu-common", version = "0.1.0" }
-gpuemu-daemon = { path = "crates/gpuemu-daemon", version = "0.1.0" }
+gpuemu-common = { path = "crates/gpuemu-common", version = "0.2.0" }
+gpuemu-daemon = { path = "crates/gpuemu-daemon", version = "0.2.0" }
 
 # Release profile optimizations
 [profile.release]

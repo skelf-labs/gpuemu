@@ -12,7 +12,7 @@ def test_import_version():
     from gpuemu import __version__
 
     assert isinstance(__version__, str)
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.2.0"
 
 
 def test_import_client():

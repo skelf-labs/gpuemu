@@ -28,7 +28,7 @@ jobs:
 ## What it does
 
 1. Pulls the gpuemu Docker image `ghcr.io/skelf-labs/gpuemu:<image-tag>`. The
-   default, `v0.1.0-with-torch`, is the with-torch image of the matching
+   default, `v0.2.0-with-torch`, is the with-torch image of the matching
    gpuemu release, suitable for running real PyTorch / Triton kernels in the
    validation step. The images are published by the release workflow from the
    first tagged release (v0.1.0) onwards.
@@ -58,7 +58,7 @@ jobs:
 | `comment-on-pr` | `true` | Post the Markdown summary as a PR comment. |
 | `upload-sarif` | `true` | Upload SARIF to Code Scanning. |
 | `fail-on-failure` | `true` | Exit non-zero on any failing op. |
-| `image-tag` | `v0.1.0-with-torch` | Tag of `ghcr.io/skelf-labs/gpuemu` (`vX.Y.Z-with-torch` / `ci` = with torch, `vX.Y.Z` / `latest` = lean). |
+| `image-tag` | `v0.2.0-with-torch` | Tag of `ghcr.io/skelf-labs/gpuemu` (`vX.Y.Z-with-torch` / `ci` = with torch, `vX.Y.Z` / `latest` = lean). |
 
 ## Outputs
 

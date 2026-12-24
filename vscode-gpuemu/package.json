@@ -2,7 +2,7 @@
   "name": "gpuemu",
   "displayName": "gpuemu",
   "description": "GPU-less validation for deep learning kernels",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "gpuemu",
   "engines": {
     "vscode": "^1.85.0"

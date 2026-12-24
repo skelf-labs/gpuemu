@@ -27,7 +27,7 @@ Then package and install:
 
 ```bash
 npx vsce package
-# Produces gpuemu-0.1.0.vsix
+# Produces gpuemu-0.2.0.vsix
 ```
 
 Install the generated `.vsix` via the Command Palette as described above.
@@ -93,7 +93,7 @@ When `gpuemu.showStatusBar` is enabled, a status indicator appears in the bottom
 
 ### Daemon running
 
-> :material-check: **gpuemu v0.1.0** -- "gpuemu daemon is running. Click to stop."
+> :material-check: **gpuemu v0.2.0** -- "gpuemu daemon is running. Click to stop."
 
 The indicator shows a checkmark icon with the daemon version. Clicking it runs `gpuemu.stopDaemon`.
 
@@ -316,7 +316,7 @@ Open the Command Palette (++cmd+shift+p++) and run **gpuemu: Initialize Project*
 
 The status bar shows:
 
-> :material-check: **gpuemu v0.1.0**
+> :material-check: **gpuemu v0.2.0**
 
 ### Step 2: Add an op using snippets
 

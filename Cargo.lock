@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "gpuemu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "gpuemu-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpuemu-common",
  "nng",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "gpuemu-common"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.21.7",
  "blake2",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "gpuemu-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "gpuemu-ptx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror",
 ]

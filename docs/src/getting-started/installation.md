@@ -68,7 +68,7 @@ Install from the VS Code marketplace:
 Or install from VSIX:
 
 ```bash
-code --install-extension gpuemu-0.1.0.vsix
+code --install-extension gpuemu-0.2.0.vsix
 ```
 
 ## Verify Installation

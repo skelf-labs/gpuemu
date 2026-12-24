@@ -237,7 +237,7 @@ gpuemu version
 You should see output like:
 
 ```
-gpuemu 0.1.0 (release)
+gpuemu 0.2.0 (release)
 ```
 
 ### Python client

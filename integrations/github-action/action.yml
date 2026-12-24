@@ -43,7 +43,7 @@ inputs:
       alias of the newest with-torch image; bare tags like `v0.1.0` and
       `latest` are the lean image (no PyTorch).
     required: false
-    default: "v0.1.0-with-torch"
+    default: "v0.2.0-with-torch"
 
 outputs:
   sarif-path:

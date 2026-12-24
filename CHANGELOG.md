@@ -7,14 +7,16 @@ CLI, config and wire protocol between minor releases.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
 ### Added
 
-- CI: cargo-deny checks RustSec advisories, licences and sources on the locked dependency graph on pull requests and weekly (#47).
-- `nan_policy` (`"propagate"` | `"any"`) in `[validation]` and per op: what a NaN in the reference requires of the output (#84)
+- CI: cargo-deny checks RustSec advisories, licences and sources on the locked dependency graph on pull requests and weekly (#47; [#98](https://github.com/skelf-labs/gpuemu/pull/98), thanks @k48561276-a11y).
+- `nan_policy` (`"propagate"` | `"any"`) in `[validation]` and per op: what a NaN in the reference requires of the output: `"propagate"` (the default) requires a NaN there, `"any"` accepts any value (#84).
 
 ### Changed
 
-- README and docs home page end with a "More from Skelf Labs" section linking gpuemu-corpus, gpuabi, smid and obuka; CITATION.cff gains `date-released` (v0.1.0) and `url` (the docs site).
+- README and docs home page end with a "More from Skelf Labs" section linking gpuemu-corpus, gpuabi, smid and obuka; CITATION.cff gains `date-released` and `url` (the docs site). The README links the integrations and the contributor track near the top.
 - The MkDocs user docs are published to GitHub Pages at
   https://skelf-labs.github.io/gpuemu/ by `.github/workflows/docs.yml`
   (`mkdocs build --strict` on every pull request, deploy from `main`). Two
@@ -27,10 +29,9 @@ CLI, config and wire protocol between minor releases.
 
 ### Fixed
 
-- vscode-gpuemu: working ESLint flat config; eslint 9+/typescript-eslint 8 (#96)
-- NaN and Inf checks compare against the reference, so a kernel that propagates NaN like its reference is no longer flagged (#93)
-- Validator: NaN and Inf are compared element-wise with the reference; matching NaN/Inf no longer fail a correct kernel, and a NaN output no longer passes when `check_nan` is off (#84)
-- The per-op `no_nan` / `no_inf` invariants were parsed but never checked; they now fail on any NaN / Inf in the output, regardless of the reference
+- vscode-gpuemu: `npm run lint` works again with an ESLint flat config (ESLint 10, typescript-eslint 8) (#96; [#97](https://github.com/skelf-labs/gpuemu/pull/97), thanks @k48561276-a11y).
+- Validator: NaN and Inf are compared element-wise with the reference (#84, #93). A kernel that propagates NaN or Inf like its reference is no longer flagged; a NaN output where the reference is finite now fails even when `check_nan` is off (the value comparison used to drop NaN); a reference ±Inf needs the same infinity. `check_nan` / `check_inf` now report NaN / Inf only where the reference differs, and error statistics count matching NaN / Inf as exact.
+- The per-op `no_nan` / `no_inf` invariants were parsed but never checked; they now fail on any NaN / Inf in the output, regardless of the reference, so the old blanket rule is still available.
 
 ## [0.1.0] - 2026-12-24
 
@@ -150,5 +151,6 @@ limitations):
   not rebuilt from this tag, and crates.io/PyPI do not allow re-uploading a
   version. `gpuemu-client` and `gpuemu-ptx` are not on crates.io.
 
-[Unreleased]: https://github.com/skelf-labs/gpuemu/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/skelf-labs/gpuemu/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/skelf-labs/gpuemu/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/skelf-labs/gpuemu/releases/tag/v0.1.0

@@ -50,7 +50,7 @@ from gpuemu.validate import (
     validate_op,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 def get_pytorch_adapter():
