@@ -433,6 +433,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Contributing Guide](https://skel
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) at your option.
 
+## More from Skelf Labs
+
+- [gpuemu-corpus](https://github.com/skelf-labs/gpuemu-corpus) ([docs](https://skelf-labs.github.io/gpuemu-corpus/)): the 26-op GPU-kernel correctness corpus behind the gpuemu papers: correct controls, buggy variants, fp64 references.
+- [gpuabi](https://github.com/skelf-labs/gpuabi) ([docs](https://skelf-labs.github.io/gpuabi/)): a small, versioned C++ interface between LLM serving front-ends and a GPU-resident inference loop (pre-alpha).
+- [smid](https://github.com/skelf-labs/smid) ([docs](https://skelf-labs.github.io/smid/)): compiles one fixed LLM deployment into an immutable .smid bundle and measures it against tuned vLLM.
+- [obuka](https://github.com/skelf-labs/obuka) ([docs](https://skelf-labs.github.io/obuka/)): a communication and precision layer for large-scale training: topology-aware collectives, gradient overlap, unified FP8.
+- Questions, ideas and show-and-tell: [Skelf Labs discussions](https://github.com/orgs/skelf-labs/discussions)
+
 ---
 
 <p align="center">

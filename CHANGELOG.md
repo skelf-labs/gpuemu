@@ -14,6 +14,7 @@ CLI, config and wire protocol between minor releases.
 
 ### Changed
 
+- README and docs home page end with a "More from Skelf Labs" section linking gpuemu-corpus, gpuabi, smid and obuka; CITATION.cff gains `date-released` (v0.1.0) and `url` (the docs site).
 - The MkDocs user docs are published to GitHub Pages at
   https://skelf-labs.github.io/gpuemu/ by `.github/workflows/docs.yml`
   (`mkdocs build --strict` on every pull request, deploy from `main`). Two

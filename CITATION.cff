@@ -9,10 +9,12 @@ authors:
     orcid: "https://orcid.org/0000-0001-5431-6367"
   - name: "Skelf Labs"
 version: 0.1.0
+date-released: "2026-12-24"
 license:
   - MIT
   - Apache-2.0
 repository-code: "https://github.com/skelf-labs/gpuemu"
+url: "https://skelf-labs.github.io/gpuemu/"
 keywords:
   - GPU kernels
   - correctness
