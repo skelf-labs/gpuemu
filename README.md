@@ -27,6 +27,8 @@
   <a href="https://github.com/skelf-labs">Skelf Labs</a>
 </p>
 
+**Integrations:** [pytest plugin](documentation/docs/tutorials/pytest-plugin.md) · [GitHub Action](integrations/github-action) · [PyTorch](documentation/docs/tutorials/pytorch-validation.md), [JAX](documentation/docs/tutorials/jax-validation.md) and [TensorFlow](documentation/docs/tutorials/tensorflow-validation.md) adapters · SARIF and JUnit reports · [VS Code extension](vscode-gpuemu) (from source) · [gpuemu-corpus](https://github.com/skelf-labs/gpuemu-corpus). **Contribute:** [GPU kernel engineer track](https://github.com/orgs/skelf-labs/discussions/18) · [good first issues](https://github.com/skelf-labs/gpuemu/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) · [all tracks](https://github.com/orgs/skelf-labs/discussions/26)
+
 ---
 
 ## Headline result
