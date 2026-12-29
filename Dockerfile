@@ -73,6 +73,23 @@ RUN if [ "$WITH_TORCH" = "1" ]; then \
             torch==2.4.0+cpu triton==3.0.0 numpy ; \
     fi
 
+# Run as a non-root user by default: restricted pod-security clusters reject
+# root images, and files written to a mounted /work should not be root-owned.
+# HOME is a real, writable directory so ~/.gpuemu (daemon socket, signing
+# keys, cache) works. `gpuemu version` writes nothing, so it also works
+# under `docker run --read-only --tmpfs /tmp`; commands that use the daemon
+# or signing keys additionally need /home/gpuemu writable (mount a volume
+# there when the root filesystem is read-only).
+# Callers that mount a host workspace can still pass
+# `--user $(id -u):$(id -g)` (the GitHub Action does) so outputs are owned
+# by the host user; in that case set HOME to a writable path too.
+RUN groupadd --gid 10001 gpuemu && \
+    useradd --uid 10001 --gid 10001 --create-home --home-dir /home/gpuemu gpuemu && \
+    mkdir -p /work /home/gpuemu/.gpuemu && \
+    chown -R gpuemu:gpuemu /work /home/gpuemu
+ENV HOME=/home/gpuemu
+USER 10001
+
 # Default working dir for `docker run -v $PWD:/work`.
 WORKDIR /work
 

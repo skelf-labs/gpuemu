@@ -7,6 +7,16 @@ CLI, config and wire protocol between minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Container image: the runtime stage now runs as a non-root `gpuemu` user
+  (UID/GID 10001) with `HOME=/home/gpuemu`, instead of root. If you mount a
+  host directory at `/work`, it must be writable by UID 10001, or pass
+  `--user $(id -u):$(id -g)` (and a writable `HOME`) so outputs are owned by
+  your host user, as the GitHub Action already does. With a read-only root
+  filesystem, `/home/gpuemu` (for `~/.gpuemu`) and `/tmp` must be writable,
+  e.g. `--read-only --tmpfs /tmp` plus a volume at `/home/gpuemu`.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
