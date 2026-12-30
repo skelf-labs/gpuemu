@@ -7,6 +7,10 @@ CLI, config and wire protocol between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- PTX interpreter: `.shared` and `.local` variables get their own memory; they were evaluated as address 0 and could overwrite the first kernel buffer (#77)
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
