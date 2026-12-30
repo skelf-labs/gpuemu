@@ -19,6 +19,7 @@ pub enum PtxType {
     S64,
     F32,
     F64,
+    B8,
     B16,
     B32,
     B64,
@@ -29,7 +30,7 @@ impl PtxType {
     /// Width in bytes of a value of this type (predicate = 1).
     pub fn size_bytes(self) -> usize {
         match self {
-            PtxType::U8 | PtxType::S8 | PtxType::Pred => 1,
+            PtxType::U8 | PtxType::S8 | PtxType::B8 | PtxType::Pred => 1,
             PtxType::U16 | PtxType::S16 | PtxType::B16 => 2,
             PtxType::U32 | PtxType::S32 | PtxType::B32 | PtxType::F32 => 4,
             PtxType::U64 | PtxType::S64 | PtxType::B64 | PtxType::F64 => 8,
@@ -62,6 +63,7 @@ impl PtxType {
             "s64" => PtxType::S64,
             "f32" => PtxType::F32,
             "f64" => PtxType::F64,
+            "b8" => PtxType::B8,
             "b16" => PtxType::B16,
             "b32" => PtxType::B32,
             "b64" => PtxType::B64,
@@ -160,12 +162,29 @@ pub struct Param {
     pub ty: PtxType,
 }
 
+/// A `.shared` or `.local` variable declared in a kernel body
+/// (`.local [.align N] .<type> <name>[<count>]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarDecl {
+    pub name: String,
+    /// [`Space::Shared`] (one copy per CTA) or [`Space::Local`] (one per thread).
+    pub space: Space,
+    /// Element type.
+    pub ty: PtxType,
+    /// Number of elements (1 for a scalar).
+    pub count: usize,
+    /// Alignment in bytes (the element size when `.align` is omitted).
+    pub align: usize,
+}
+
 /// A kernel (`.visible .entry NAME (params) { body }`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kernel {
     pub name: String,
     pub params: Vec<Param>,
     pub body: Vec<Stmt>,
+    /// `.shared` and `.local` variables, in declaration order.
+    pub vars: Vec<VarDecl>,
 }
 
 impl Kernel {

@@ -149,6 +149,7 @@ impl<'m> Interpreter<'m> {
                 got: params.len(),
             });
         }
+        check_shared_barriers(kernel)?;
 
         // Lay out buffers into a flat global address space (start at 256 so
         // address 0 stays null; 256-byte align each allocation).
@@ -170,19 +171,23 @@ impl<'m> Interpreter<'m> {
             };
             resolved.insert(def.name.clone(), bits);
         }
+        let syms = mem.alloc_vars(&kernel.vars)?;
 
         // Run every thread in the grid.
         for bz in 0..cfg.grid[2] {
             for by in 0..cfg.grid[1] {
                 for bx in 0..cfg.grid[0] {
+                    mem.clear_vars(Space::Shared);
                     for tz in 0..cfg.block[2] {
                         for ty in 0..cfg.block[1] {
                             for tx in 0..cfg.block[0] {
+                                mem.clear_vars(Space::Local);
                                 let ctx = ThreadCtx {
                                     tid: [tx, ty, tz],
                                     ntid: cfg.block,
                                     ctaid: [bx, by, bz],
                                     nctaid: cfg.grid,
+                                    syms: Some(&syms),
                                 };
                                 self.run_thread(kernel, &ctx, &resolved, &mut mem)?;
                             }
@@ -285,13 +290,13 @@ impl<'m> Interpreter<'m> {
                 let bits = if inst.has_mod("param") {
                     self.load_param(&ops[1], params)?
                 } else {
-                    let addr = self.mem_addr(&ops[1], regs)?;
+                    let addr = self.mem_addr(&ops[1], ctx, regs)?;
                     mem.load(addr, ty.size_bytes())?
                 };
                 regs.insert(dst, bits);
             }
             "st" => {
-                let addr = self.mem_addr(&ops[0], regs)?;
+                let addr = self.mem_addr(&ops[0], ctx, regs)?;
                 let bits = self.eval_bits(&ops[1], ty, ctx, regs);
                 mem.store(addr, bits, ty.size_bytes())?;
             }
@@ -514,12 +519,16 @@ impl<'m> Interpreter<'m> {
             .ok_or(PtxError::UnknownParam(name))
     }
 
-    fn mem_addr(&self, op: &Operand, regs: &HashMap<String, u64>) -> RResult<u64> {
+    fn mem_addr(&self, op: &Operand, ctx: &ThreadCtx, regs: &HashMap<String, u64>) -> RResult<u64> {
         match op {
             Operand::Mem { base, offset } => {
                 let b = *regs.get(base).unwrap_or(&0);
                 Ok((b as i64 + offset) as u64)
             }
+            Operand::MemSym { sym, offset } => match ctx.sym_addr(sym) {
+                Some(b) => Ok(b.wrapping_add(*offset as u64)),
+                None => Err(PtxError::Unsupported(format!("address operand {op:?}"))),
+            },
             _ => Err(PtxError::Unsupported(format!("address operand {op:?}"))),
         }
     }
@@ -537,6 +546,7 @@ impl<'m> Interpreter<'m> {
             Operand::ImmInt(i) => *i as u64,
             Operand::ImmFloat(f) => float_bits(*f, ty),
             Operand::Special(s) => ctx.special(*s) as u64,
+            Operand::Sym(s) => ctx.sym_addr(s).unwrap_or(0),
             _ => 0,
         }
     }
@@ -576,6 +586,7 @@ impl<'m> Interpreter<'m> {
             Operand::ImmFloat(f) => *f as i128,
             Operand::Special(s) => ctx.special(*s) as i128,
             Operand::Reg(r) => as_int(*regs.get(r).unwrap_or(&0), ty),
+            Operand::Sym(s) => as_int(ctx.sym_addr(s).unwrap_or(0), ty),
             _ => 0,
         }
     }
@@ -589,21 +600,34 @@ enum Flow {
 }
 
 /// Per-thread grid/block coordinates.
-struct ThreadCtx {
+struct ThreadCtx<'a> {
     tid: [u32; 3],
     ntid: [u32; 3],
     ctaid: [u32; 3],
     nctaid: [u32; 3],
+    /// Addresses of the kernel's `.shared` / `.local` variables.
+    syms: Option<&'a HashMap<String, u64>>,
 }
 
-impl ThreadCtx {
+impl ThreadCtx<'_> {
     fn zero() -> Self {
         ThreadCtx {
             tid: [0; 3],
             ntid: [1; 3],
             ctaid: [0; 3],
             nctaid: [1; 3],
+            syms: None,
         }
+    }
+    /// Address of a declared variable, written `sym` or `sym+off`.
+    fn sym_addr(&self, sym: &str) -> Option<u64> {
+        let syms = self.syms?;
+        if let Some(addr) = syms.get(sym) {
+            return Some(*addr);
+        }
+        let (base, off) = sym.split_once('+')?;
+        let addr = syms.get(base)?;
+        Some(addr.wrapping_add(off.parse::<i64>().ok()? as u64))
     }
     fn special(&self, s: Special) -> u32 {
         match s {
@@ -618,6 +642,8 @@ impl ThreadCtx {
 /// Flat global memory.
 struct Global {
     bytes: Vec<u8>,
+    /// Storage for `.shared` / `.local` variables, mapped above `bytes`.
+    vars: Vec<VarAlloc>,
 }
 
 impl Global {
@@ -625,6 +651,7 @@ impl Global {
         // reserve a null page so address 0 is never a valid allocation
         Self {
             bytes: vec![0u8; 256],
+            vars: Vec::new(),
         }
     }
     /// Allocate `data` (256-byte aligned) and return `(base_addr, len)`.
@@ -636,6 +663,12 @@ impl Global {
         (addr, data.len())
     }
     fn load(&self, addr: u64, width: usize) -> RResult<u64> {
+        if self.in_var_space(addr) {
+            let (i, a) = self.var_slot(addr, width)?;
+            let mut buf = [0u8; 8];
+            buf[..width].copy_from_slice(&self.vars[i].bytes[a..a + width]);
+            return Ok(u64::from_le_bytes(buf));
+        }
         let a = addr as usize;
         if a + width > self.bytes.len() {
             return Err(PtxError::Oob {
@@ -648,6 +681,11 @@ impl Global {
         Ok(u64::from_le_bytes(buf))
     }
     fn store(&mut self, addr: u64, bits: u64, width: usize) -> RResult<()> {
+        if self.in_var_space(addr) {
+            let (i, a) = self.var_slot(addr, width)?;
+            self.vars[i].bytes[a..a + width].copy_from_slice(&bits.to_le_bytes()[..width]);
+            return Ok(());
+        }
         let a = addr as usize;
         if a + width > self.bytes.len() {
             return Err(PtxError::Oob {
@@ -662,6 +700,117 @@ impl Global {
         let a = addr as usize;
         self.bytes[a..a + len].to_vec()
     }
+}
+
+// --- .shared / .local memory -------------------------------------------------
+
+/// Base addresses of the `.shared` and `.local` regions. Both sit below 2 GiB
+/// so that 32-bit (even signed) address arithmetic keeps them intact. `cvta`
+/// stays an identity mapping: each variable has one address in this flat space.
+const SHARED_BASE: u64 = 0x4000_0000;
+const LOCAL_BASE: u64 = 0x6000_0000;
+/// Upper bound on the bytes laid out in each region.
+const VAR_REGION_LIMIT: u64 = 64 << 20;
+/// Unmapped bytes after each variable, so small overruns hit no neighbour.
+const VAR_GUARD: u64 = 256;
+
+/// Backing storage of one declared variable.
+struct VarAlloc {
+    space: Space,
+    addr: u64,
+    bytes: Vec<u8>,
+}
+
+impl Global {
+    /// Allocate storage for each variable and return their addresses.
+    fn alloc_vars(&mut self, decls: &[VarDecl]) -> RResult<HashMap<String, u64>> {
+        let mut syms = HashMap::new();
+        if decls.is_empty() {
+            return Ok(syms);
+        }
+        if self.bytes.len() as u64 > SHARED_BASE {
+            return Err(PtxError::Unsupported(
+                "global buffers overlap the shared/local address regions".into(),
+            ));
+        }
+        let (mut shared_next, mut local_next) = (SHARED_BASE, LOCAL_BASE);
+        for d in decls {
+            let (base, next) = match d.space {
+                Space::Shared => (SHARED_BASE, &mut shared_next),
+                _ => (LOCAL_BASE, &mut local_next),
+            };
+            let too_large = || PtxError::Unsupported(format!("variable `{}` is too large", d.name));
+            let align = (d.align as u64).max(1);
+            if align > VAR_REGION_LIMIT {
+                return Err(too_large());
+            }
+            let addr = next.div_ceil(align) * align;
+            let len = d
+                .count
+                .checked_mul(d.ty.size_bytes())
+                .ok_or_else(too_large)? as u64;
+            if len > VAR_REGION_LIMIT || addr - base + len > VAR_REGION_LIMIT {
+                return Err(too_large());
+            }
+            *next = addr + len + VAR_GUARD;
+            self.vars.push(VarAlloc {
+                space: d.space,
+                addr,
+                bytes: vec![0u8; len as usize],
+            });
+            syms.insert(d.name.clone(), addr);
+        }
+        Ok(syms)
+    }
+
+    /// Give a new CTA (shared) or thread (local) fresh storage. CTAs and
+    /// threads run one after another, so the same addresses are reused.
+    fn clear_vars(&mut self, space: Space) {
+        for v in self.vars.iter_mut().filter(|v| v.space == space) {
+            v.bytes.fill(0);
+        }
+    }
+
+    fn in_var_space(&self, addr: u64) -> bool {
+        !self.vars.is_empty() && addr >= SHARED_BASE
+    }
+
+    /// Find the variable holding `[addr, addr + width)`.
+    fn var_slot(&self, addr: u64, width: usize) -> RResult<(usize, usize)> {
+        for (i, v) in self.vars.iter().enumerate() {
+            let len = v.bytes.len() as u64;
+            if addr >= v.addr && addr - v.addr < len {
+                let off = addr - v.addr;
+                if off + width as u64 > len {
+                    return Err(PtxError::Oob {
+                        addr,
+                        len: v.bytes.len(),
+                    });
+                }
+                return Ok((i, off as usize));
+            }
+        }
+        Err(PtxError::Oob { addr, len: 0 })
+    }
+}
+
+/// Threads run sequentially, so shared memory combined with a barrier would
+/// give wrong results. Reject that combination until barriers are modelled.
+fn check_shared_barriers(kernel: &Kernel) -> RResult<()> {
+    let insts = || {
+        kernel.body.iter().filter_map(|s| match s {
+            Stmt::Inst(i) => Some(i),
+            Stmt::Label(_) => None,
+        })
+    };
+    let uses_shared = kernel.vars.iter().any(|v| v.space == Space::Shared)
+        || insts().any(|i| i.has_mod("shared"));
+    let has_barrier =
+        insts().any(|i| matches!(i.opcode.as_str(), "bar" | "barrier") && i.has_mod("sync"));
+    if uses_shared && has_barrier {
+        return Err(PtxError::Unsupported("shared memory with barriers".into()));
+    }
+    Ok(())
 }
 
 // --- bit helpers -------------------------------------------------------------

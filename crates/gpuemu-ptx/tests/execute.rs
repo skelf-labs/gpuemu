@@ -1,7 +1,7 @@
 //! End-to-end interpreter tests: parse real PTX and execute it on CPU,
 //! checking results against a reference computed in Rust.
 
-use gpuemu_ptx::{parse_module, Buffer, Interpreter, LaunchConfig, ParamValue};
+use gpuemu_ptx::{parse_module, Buffer, Interpreter, LaunchConfig, ParamValue, PtxError};
 
 /// `out[i] = x[i] * a + a` (fma of x, a, a), guarded by `i < n`. This is the
 /// shape of nvcc output for a pointwise kernel: param loads, block-linear
@@ -182,4 +182,166 @@ fn bounds_guard_leaves_tail_untouched() {
             assert_eq!(*g, 0.0, "tail index {i} should be untouched");
         }
     }
+}
+
+/// A 512-byte stack frame, as nvcc emits it. The store at offset 300 used to
+/// land in the first parameter buffer.
+const LOCAL_DEPOT: &str = r#"
+    .visible .entry depot(
+        .param .u64 p0,
+        .param .u64 p1
+    )
+    {
+        .local .align 4 .b8 __local_depot0[512];
+        .reg .b64 %SP;
+        .reg .b64 %SPL;
+
+        mov.u64         %SPL, __local_depot0;
+        cvta.local.u64  %SP, %SPL;
+        ld.param.u64    %rd1, [p1];
+        st.local.u32    [%SPL+300], 1234;
+        ld.u32          %r1, [%SP+300];
+        st.global.u32   [%rd1], %r1;
+        ret;
+    }
+"#;
+
+#[test]
+fn local_depot_leaves_param_buffer_untouched() {
+    let module = parse_module(LOCAL_DEPOT).unwrap();
+    let interp = Interpreter::new(&module);
+
+    let input = Buffer::from_bytes(vec![0xAB; 512]);
+    let out = interp
+        .launch(
+            "depot",
+            LaunchConfig::linear(1, 1),
+            vec![
+                ParamValue::Buffer(input.clone()),
+                ParamValue::Buffer(Buffer::zeros(4)),
+            ],
+        )
+        .unwrap();
+
+    assert_eq!(out[0].as_ref().unwrap(), &input);
+    assert_eq!(out[1].as_ref().unwrap().bytes, 1234u32.to_le_bytes());
+}
+
+/// Each thread records what its `.local` slot held on entry, then writes to it.
+const LOCAL_PER_THREAD: &str = r#"
+    .visible .entry per_thread(.param .u64 p0)
+    {
+        .local .align 4 .u32 slot[4];
+
+        ld.param.u64    %rd1, [p0];
+        mov.u32         %r1, %tid.x;
+        mul.wide.u32    %rd2, %r1, 4;
+        add.u64         %rd3, %rd1, %rd2;
+        ld.local.u32    %r2, [slot+8];
+        st.global.u32   [%rd3], %r2;
+        st.local.u32    [slot+8], 77;
+        ret;
+    }
+"#;
+
+#[test]
+fn local_arrays_do_not_alias_across_threads() {
+    let module = parse_module(LOCAL_PER_THREAD).unwrap();
+    let out = Interpreter::new(&module)
+        .launch(
+            "per_thread",
+            LaunchConfig::linear(1, 2),
+            vec![ParamValue::Buffer(Buffer::from_bytes(vec![0xFF; 8]))],
+        )
+        .unwrap();
+
+    // Both threads saw their own untouched slot.
+    assert_eq!(out[0].as_ref().unwrap().bytes, vec![0u8; 8]);
+}
+
+/// Round-trips two values through `.shared` memory using 32-bit addressing,
+/// `cvta` in both directions and `[sym+off]` operands.
+const SHARED_ROUNDTRIP: &str = r#"
+    .visible .entry roundtrip(.param .u64 p0)
+    {
+        .shared .align 4 .b8 smem[1024];
+        .shared .u32 flag;
+
+        ld.param.u64    %rd1, [p0];
+        mov.u32         %r1, smem;
+        add.s32         %r2, %r1, 512;
+        st.shared.u32   [%r2], 42;
+        ld.shared.u32   %r3, [smem+512];
+        st.global.u32   [%rd1], %r3;
+
+        cvta.shared.u64 %rd2, smem;
+        st.u32          [%rd2+1020], 7;
+        cvta.to.shared.u64 %rd3, %rd2;
+        ld.shared.u32   %r4, [%rd3+1020];
+        st.shared.u32   [flag], %r4;
+        ld.shared.u32   %r5, [flag];
+        st.global.u32   [%rd1+4], %r5;
+        ret;
+    }
+"#;
+
+#[test]
+fn shared_array_roundtrip_in_one_thread() {
+    let module = parse_module(SHARED_ROUNDTRIP).unwrap();
+    let out = Interpreter::new(&module)
+        .launch(
+            "roundtrip",
+            LaunchConfig::linear(1, 1),
+            vec![ParamValue::Buffer(Buffer::zeros(8))],
+        )
+        .unwrap();
+
+    let expected: Vec<u8> = [42u32, 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(out[0].as_ref().unwrap().bytes, expected);
+}
+
+#[test]
+fn access_past_end_of_variable_is_out_of_bounds() {
+    for space in ["shared", "local"] {
+        let src = format!(
+            ".visible .entry k() {{
+                .{space} .align 4 .b8 a[16];
+                .{space} .align 4 .b8 b[16];
+                st.{space}.u32 [a+16], 1;
+                ret;
+            }}"
+        );
+        let module = parse_module(&src).unwrap();
+        let res = Interpreter::new(&module).launch("k", LaunchConfig::linear(1, 1), vec![]);
+        assert!(matches!(res, Err(PtxError::Oob { .. })), "{space}: {res:?}");
+    }
+}
+
+#[test]
+fn shared_memory_with_barrier_is_unsupported() {
+    for barrier in ["bar.sync", "barrier.sync"] {
+        let src = format!(
+            ".visible .entry k() {{
+                .shared .align 4 .b8 smem[64];
+                st.shared.u32 [smem], 1;
+                {barrier} 0;
+                ret;
+            }}"
+        );
+        let module = parse_module(&src).unwrap();
+        let res = Interpreter::new(&module).launch("k", LaunchConfig::linear(1, 4), vec![]);
+        match res {
+            Err(PtxError::Unsupported(msg)) => assert_eq!(msg, "shared memory with barriers"),
+            other => panic!("{barrier}: expected Unsupported, got {other:?}"),
+        }
+    }
+
+    // A barrier alongside only `.local` memory is still accepted.
+    let module = parse_module(
+        ".visible .entry k() { .local .u32 x; st.local.u32 [x], 1; bar.sync 0; ret; }",
+    )
+    .unwrap();
+    Interpreter::new(&module)
+        .launch("k", LaunchConfig::linear(1, 4), vec![])
+        .unwrap();
 }

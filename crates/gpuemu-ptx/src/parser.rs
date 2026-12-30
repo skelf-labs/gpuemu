@@ -197,12 +197,18 @@ fn parse_kernel(cur: &mut Cursor) -> PResult<Kernel> {
     }
     cur.expect("{")?;
 
-    let body = parse_body(cur)?;
-    Ok(Kernel { name, params, body })
+    let mut vars = Vec::new();
+    let body = parse_body(cur, &mut vars)?;
+    Ok(Kernel {
+        name,
+        params,
+        body,
+        vars,
+    })
 }
 
 /// Parse a kernel body up to (and consuming) the matching `}`.
-fn parse_body(cur: &mut Cursor) -> PResult<Vec<Stmt>> {
+fn parse_body(cur: &mut Cursor, vars: &mut Vec<VarDecl>) -> PResult<Vec<Stmt>> {
     let mut stmts = Vec::new();
     loop {
         let Some(tok) = cur.peek() else {
@@ -215,11 +221,16 @@ fn parse_body(cur: &mut Cursor) -> PResult<Vec<Stmt>> {
         if tok == "{" {
             // nested scope — recurse and splice
             cur.next();
-            let inner = parse_body(cur)?;
+            let inner = parse_body(cur, vars)?;
             stmts.extend(inner);
             continue;
         }
-        // register / memory declarations: `.reg .f32 %f<5>;` etc — skip.
+        // memory declarations: `.local .align 8 .b8 __local_depot0[512];`
+        if tok == ".shared" || tok == ".local" {
+            parse_var_decl(cur, vars)?;
+            continue;
+        }
+        // register / other declarations: `.reg .f32 %f<5>;` etc — skip.
         if tok.starts_with('.') {
             skip_to_semi(cur);
             continue;
@@ -239,6 +250,71 @@ fn parse_body(cur: &mut Cursor) -> PResult<Vec<Stmt>> {
         stmts.push(Stmt::Inst(inst));
     }
     Ok(stmts)
+}
+
+/// Parse `(.shared | .local) [.align N] .<type> <name>[<count>], ...;`.
+fn parse_var_decl(cur: &mut Cursor, vars: &mut Vec<VarDecl>) -> PResult<()> {
+    let directive = cur.next().unwrap_or_default();
+    let space = if directive == ".shared" {
+        Space::Shared
+    } else {
+        Space::Local
+    };
+    let err = |msg: String| ParseError(format!("{directive} declaration: {msg}"));
+    let number = |t: Option<String>| -> PResult<usize> {
+        let t = t.unwrap_or_default();
+        let parsed = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+            Some(hex) => usize::from_str_radix(hex, 16),
+            None => t.parse::<usize>(),
+        };
+        parsed.map_err(|_| err(format!("expected an integer, found `{t}`")))
+    };
+
+    let mut align = None;
+    let mut ty = None;
+    while let Some(m) = cur.peek().and_then(|t| t.strip_prefix('.')) {
+        let m = m.to_string();
+        cur.next();
+        if m == "align" {
+            let a = number(cur.next())?;
+            if a == 0 {
+                return Err(err("alignment must be positive".into()));
+            }
+            align = Some(a);
+        } else {
+            ty = Some(PtxType::parse(&m).ok_or_else(|| err(format!("unsupported `.{m}`")))?);
+        }
+    }
+    let ty = ty.ok_or_else(|| err("missing type".into()))?;
+    let align = align.unwrap_or(ty.size_bytes());
+
+    loop {
+        let name = match cur.next() {
+            Some(t) if !t.starts_with(|c: char| is_delim(c)) => t,
+            other => return Err(err(format!("expected a name, found {other:?}"))),
+        };
+        let mut count = 1usize;
+        while cur.peek() == Some("[") {
+            cur.next();
+            let n = number(cur.next())?;
+            count = count
+                .checked_mul(n)
+                .ok_or_else(|| err(format!("`{name}` is too large")))?;
+            cur.expect("]")?;
+        }
+        vars.push(VarDecl {
+            name,
+            space,
+            ty,
+            count,
+            align,
+        });
+        if cur.peek() != Some(",") {
+            break;
+        }
+        cur.next();
+    }
+    cur.expect(";")
 }
 
 fn skip_to_semi(cur: &mut Cursor) {
@@ -606,6 +682,42 @@ mod tests {
             }
         );
         assert_eq!(insts[1].operands[1], Operand::Reg("%r1".into()));
+    }
+
+    #[test]
+    fn parses_shared_and_local_declarations() {
+        const SRC: &str = r#"
+            .visible .entry k(.param .u64 k_param_0)
+            {
+                .reg .b64 %rd<3>;
+                .shared .align 4 .b8 smem[1024];
+                .local .align 8 .b8 __local_depot0[512];
+                .shared .f32 flag;
+                {
+                    .local .u64 spill[2];
+                }
+                ret;
+            }
+        "#;
+        let m = parse_module(SRC).unwrap();
+        let decl = |name: &str, space, ty, count, align| VarDecl {
+            name: name.into(),
+            space,
+            ty,
+            count,
+            align,
+        };
+        assert_eq!(
+            m.kernels[0].vars,
+            vec![
+                decl("smem", Space::Shared, PtxType::B8, 1024, 4),
+                decl("__local_depot0", Space::Local, PtxType::B8, 512, 8),
+                decl("flag", Space::Shared, PtxType::F32, 1, 4),
+                decl("spill", Space::Local, PtxType::U64, 2, 8),
+            ]
+        );
+        // `.reg` is still skipped and only the instruction remains.
+        assert_eq!(m.kernels[0].body.len(), 1);
     }
 
     #[test]
