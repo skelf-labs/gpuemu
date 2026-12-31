@@ -1,7 +1,7 @@
 //! End-to-end interpreter tests: parse real PTX and execute it on CPU,
 //! checking results against a reference computed in Rust.
 
-use gpuemu_ptx::{parse_module, Buffer, Interpreter, LaunchConfig, ParamValue};
+use gpuemu_ptx::{parse_module, Buffer, Interpreter, LaunchConfig, ParamValue, PtxError};
 
 /// `out[i] = x[i] * a + a` (fma of x, a, a), guarded by `i < n`. This is the
 /// shape of nvcc output for a pointwise kernel: param loads, block-linear
@@ -181,5 +181,103 @@ fn bounds_guard_leaves_tail_untouched() {
         } else {
             assert_eq!(*g, 0.0, "tail index {i} should be untouched");
         }
+    }
+}
+
+/// One-thread kernel: `out[0] = setp.<cmp>.<ty>(a, b) ? 1 : 0` for scalar
+/// params `a` and `b` of type `ty`. An empty `cmp` emits `setp.<ty>`.
+fn setp_kernel(cmp: &str, ty: &str) -> String {
+    let setp = if cmp.is_empty() {
+        format!("setp.{ty}")
+    } else {
+        format!("setp.{cmp}.{ty}")
+    };
+    format!(
+        r#"
+    .version 7.5
+    .target sm_80
+    .address_size 64
+
+    .visible .entry cmp(
+        .param .u64 cmp_param_0,
+        .param .{ty} cmp_param_1,
+        .param .{ty} cmp_param_2
+    )
+    {{
+        .reg .pred  %p<2>;
+        .reg .b32   %v<3>;
+        .reg .b32   %r<2>;
+        .reg .b64   %rd<3>;
+
+        ld.param.u64    %rd1, [cmp_param_0];
+        ld.param.{ty}   %v1, [cmp_param_1];
+        ld.param.{ty}   %v2, [cmp_param_2];
+        cvta.to.global.u64  %rd2, %rd1;
+        {setp} %p1, %v1, %v2;
+        selp.u32        %r1, 1, 0, %p1;
+        st.global.u32   [%rd2], %r1;
+        ret;
+    }}
+"#
+    )
+}
+
+fn run_setp(cmp: &str, ty: &str, a: ParamValue, b: ParamValue) -> Result<u32, PtxError> {
+    let src = setp_kernel(cmp, ty);
+    let module = parse_module(&src).unwrap();
+    let out = Interpreter::new(&module).launch(
+        "cmp",
+        LaunchConfig::linear(1, 1),
+        vec![ParamValue::Buffer(Buffer::zeros(4)), a, b],
+    )?;
+    let bytes = &out[0].as_ref().unwrap().bytes;
+    Ok(u32::from_le_bytes(bytes[..4].try_into().unwrap()))
+}
+
+#[test]
+fn setp_float_comparisons_follow_the_ptx_table() {
+    // Results for the pairs (1, 2), (2, 2) and (NaN, 1), from the PTX ISA:
+    // ordered comparisons are false when either operand is NaN, unordered
+    // ones (`...u`) are true, `num` and `nan` test for NaN.
+    let pairs = [(1.0, 2.0), (2.0, 2.0), (f32::NAN, 1.0)];
+    let table = [
+        ("eq", "FTF"),
+        ("ne", "TFF"),
+        ("lt", "TFF"),
+        ("le", "TTF"),
+        ("gt", "FFF"),
+        ("ge", "FTF"),
+        ("equ", "FTT"),
+        ("neu", "TFT"),
+        ("ltu", "TFT"),
+        ("leu", "TTT"),
+        ("gtu", "FFT"),
+        ("geu", "FTT"),
+        ("num", "TTF"),
+        ("nan", "FFT"),
+    ];
+    for (cmp, want) in table {
+        for ((a, b), w) in pairs.iter().zip(want.chars()) {
+            let got = run_setp(cmp, "f32", ParamValue::F32(*a), ParamValue::F32(*b)).unwrap();
+            assert_eq!(got, (w == 'T') as u32, "setp.{cmp}.f32 {a}, {b}");
+        }
+    }
+}
+
+#[test]
+fn setp_without_a_known_comparison_is_unsupported() {
+    use ParamValue::{F32, S32};
+
+    // No comparison operator at all: this used to run as `setp.eq`.
+    let err = run_setp("", "f32", F32(1.0), F32(1.0)).map(|_| ());
+    assert!(matches!(err, Err(PtxError::Unsupported(_))), "{err:?}");
+
+    // Unordered and NaN tests are float-only.
+    for cmp in ["neu", "nan"] {
+        let err = run_setp(cmp, "s32", S32(1), S32(2)).map(|_| ());
+        assert!(
+            matches!(err, Err(PtxError::Unsupported(_))),
+            "{cmp}: {err:?}"
+        );
     }
 }

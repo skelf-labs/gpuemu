@@ -301,7 +301,7 @@ impl<'m> Interpreter<'m> {
             }
             "setp" => {
                 let dst = reg_name(&ops[0])?;
-                let res = self.exec_setp(inst, &ops[1], &ops[2], ctx, regs);
+                let res = self.exec_setp(inst, &ops[1], &ops[2], ctx, regs)?;
                 regs.insert(dst, res as u64);
             }
             "selp" => {
@@ -461,41 +461,58 @@ impl<'m> Interpreter<'m> {
         b: &Operand,
         ctx: &ThreadCtx,
         regs: &HashMap<String, u64>,
-    ) -> bool {
+    ) -> RResult<bool> {
         let ty = inst.ty().unwrap_or(PtxType::S32);
+        let unsupported = || {
+            PtxError::Unsupported(format!(
+                "setp{}",
+                inst.modifiers
+                    .iter()
+                    .map(|m| format!(".{m}"))
+                    .collect::<String>()
+            ))
+        };
         let cmp = inst
             .modifiers
             .iter()
-            .find(|m| {
-                matches!(
-                    m.as_str(),
-                    "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "lo" | "ls" | "hi" | "hs"
-                )
-            })
-            .cloned()
-            .unwrap_or_else(|| "eq".to_string());
+            .map(String::as_str)
+            .find(|m| SETP_CMPS.contains(m))
+            .ok_or_else(unsupported)?;
         if ty.is_float() {
             let (x, y) = (self.eval_f(a, ty, ctx, regs), self.eval_f(b, ty, ctx, regs));
-            match cmp.as_str() {
+            let unordered = x.is_nan() || y.is_nan();
+            Ok(match cmp {
+                // Ordered comparisons are false when either operand is NaN.
                 "eq" => x == y,
-                "ne" => x != y,
+                // `ne` is ordered too: NaN != NaN is false here, unlike Rust's `!=`.
+                "ne" => !unordered && x != y,
                 "lt" => x < y,
                 "le" => x <= y,
                 "gt" => x > y,
                 "ge" => x >= y,
-                _ => false,
-            }
+                // Unordered comparisons are true when either operand is NaN.
+                "equ" => unordered || x == y,
+                "neu" => unordered || x != y,
+                "ltu" => unordered || x < y,
+                "leu" => unordered || x <= y,
+                "gtu" => unordered || x > y,
+                "geu" => unordered || x >= y,
+                "num" => !unordered,
+                "nan" => unordered,
+                _ => return Err(unsupported()),
+            })
         } else {
             let (x, y) = (self.eval_i(a, ty, ctx, regs), self.eval_i(b, ty, ctx, regs));
-            match cmp.as_str() {
+            Ok(match cmp {
                 "eq" => x == y,
                 "ne" => x != y,
                 "lt" | "lo" => x < y,
                 "le" | "ls" => x <= y,
                 "gt" | "hi" => x > y,
                 "ge" | "hs" => x >= y,
-                _ => false,
-            }
+                // The unordered and NaN tests only exist for float types.
+                _ => return Err(unsupported()),
+            })
         }
     }
 
@@ -663,6 +680,13 @@ impl Global {
         self.bytes[a..a + len].to_vec()
     }
 }
+
+/// Comparison operators `setp` accepts: ordered (`eq`..`ge`), unsigned
+/// (`lo ls hi hs`), unordered float (`equ`..`geu`) and the NaN tests.
+const SETP_CMPS: [&str; 18] = [
+    "eq", "ne", "lt", "le", "gt", "ge", "lo", "ls", "hi", "hs", "equ", "neu", "ltu", "leu", "gtu",
+    "geu", "num", "nan",
+];
 
 // --- bit helpers -------------------------------------------------------------
 
