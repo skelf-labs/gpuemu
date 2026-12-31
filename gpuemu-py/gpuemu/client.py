@@ -814,6 +814,13 @@ class Client:
         execution modes. The client runs the actual GPU op and submits
         the result here for comparison.
 
+        Failures matching a recently generated case retain exact submitted
+        inputs for ``reproduce(seed)``. The daemon retains at most 256 generated
+        cases and 64 MiB of case payloads, evicting the oldest first. Evicted,
+        oversized, or modified cases are still validated but have no generated
+        reproduction metadata. Once stored, a failure's snapshot persists
+        independently of this cache.
+
         Args:
             op_name: Name of the op (must be registered in gpuemu.toml).
             inputs: Input tensors as numpy arrays.

@@ -100,6 +100,7 @@ def test_buggy_kernel_fails_with_seed_case_and_replay_commands(tmp_path, daemon)
     assert "identity failed 4 of 4 cases (master seed 7, regular inputs)" in out
     assert "case seed" in out and "dtype" in out and "shape" in out
     assert "pytest --gpuemu-seed 7" in out and "get_test_batch('identity', count=4, seed=7" in out
+    assert "Reproduce these inputs: gpuemu reproduce " in out
     # The same master seed replays the same cases.
     again = _pytest(tmp_path, BUGGY, f"--gpuemu-socket={daemon}", "--gpuemu-seed=7").stdout
     case_lines = lambda s: [ln for ln in s.splitlines() if "case seed" in ln]  # noqa: E731
@@ -110,3 +111,4 @@ def test_buggy_kernel_fails_with_seed_case_and_replay_commands(tmp_path, daemon)
 def test_a_kernel_that_raises_is_reported_as_a_failure(tmp_path, daemon):  # noqa: F811
     res = _pytest(tmp_path, RAISES, f"--gpuemu-socket={daemon}")
     assert res.returncode == 1 and "run_op raised RuntimeError: CUDA error" in res.stdout, res.stdout
+    assert "Reproduce these inputs: gpuemu reproduce " not in res.stdout

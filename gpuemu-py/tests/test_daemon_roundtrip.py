@@ -162,3 +162,77 @@ def test_get_test_batch_and_submit(daemon):
             out = case["inputs"]["input"]  # identity kernel
             res = c.submit_output("identity", case["inputs"], out, case["seed"])
             assert res.passed
+
+
+def test_client_failure_reproduces_exact_inputs(daemon):
+    with Client(socket_path=daemon) as c:
+        cases = c.get_test_batch("identity", count=2, seed=7)
+        for case in cases:
+            x = case["inputs"]["input"]
+            result = c.submit_output("identity", case["inputs"], x + 2, case["seed"])
+            assert not result.passed
+            reproduced = c.reproduce(case["seed"])
+            assert reproduced.result.repro_info is not None
+            assert reproduced.result.repro_info.shape == case["shape"]
+            assert reproduced.result.repro_info.layout.lower() == case["layout"]
+            assert reproduced.result.repro_info.fuzz_config["seed"] == 7
+            assert reproduced.inputs.keys() == case["inputs"].keys()
+            for name, original in case["inputs"].items():
+                actual = reproduced.inputs[name]
+                assert actual.shape == original.shape
+                assert actual.dtype == original.dtype
+                assert actual.tobytes() == original.tobytes()
+
+
+def test_client_failure_preserves_overrides_with_duplicate_case_seed(daemon):
+    def schema(size):
+        return {
+            "name": "identity",
+            "dims": [{"name": "N", "candidates": [size]}],
+            "inputs": [{"name": "input", "dims": ["N"]}],
+            "output": {"name": "out", "dims": ["N"]},
+        }
+
+    with Client(socket_path=daemon) as c:
+        first = c.get_test_batch("identity", count=1, seed=7, op_schema=schema(3),
+                                 dtypes=["float32"], value_distribution="boundary")[0]
+        second = c.get_test_batch("identity", count=1, seed=7, op_schema=schema(5),
+                                  dtypes=["float64"], value_distribution="regular")[0]
+        assert first["seed"] == second["seed"]
+        for case, distribution in [(first, "boundary"), (second, "regular")]:
+            x = case["inputs"]["input"]
+            # Passing output must not discard a case another client may submit.
+            assert c.submit_output("identity", case["inputs"], x, case["seed"]).passed
+            result = c.submit_output("identity", case["inputs"], x + 2, case["seed"])
+            assert not result.passed
+            reproduced = c.reproduce(case["seed"])
+            assert reproduced.inputs["input"].tobytes() == x.tobytes()
+            assert reproduced.inputs["input"].shape == x.shape
+            assert reproduced.inputs["input"].dtype == x.dtype
+            assert reproduced.result.repro_info.fuzz_config["value_distribution"] == distribution
+        # Stored failures remain reproducible after their generation cache expires.
+        c.get_test_batch("identity", count=257, seed=100, op_schema=schema(1), dtypes=["float32"])
+        reproduced = c.reproduce(second["seed"])
+        assert reproduced.inputs["input"].tobytes() == second["inputs"]["input"].tobytes()
+
+
+def test_single_client_case_failure_reproduces(daemon):
+    with Client(socket_path=daemon) as c:
+        case = c.get_test_case("identity", seed=7)
+        x = case["inputs"]["input"]
+        result = c.submit_output("identity", case["inputs"], x + 2, case["seed"])
+        assert not result.passed
+        assert c.reproduce(case["seed"]).inputs["input"].tobytes() == x.tobytes()
+
+
+def test_unassociated_submit_does_not_claim_generated_provenance(daemon):
+    with Client(socket_path=daemon) as c:
+        case = c.get_test_batch("identity", count=1, seed=7)[0]
+        changed = {"input": case["inputs"]["input"] + 3}
+        result = c.submit_output("identity", changed, changed["input"] + 2, case["seed"])
+        assert not result.passed
+        assert result.repro_info is None
+        x = np.ones(3, dtype=np.float32)
+        result = c.submit_output("identity", {"input": x}, x + 2, seed=123)
+        assert not result.passed
+        assert result.repro_info is None
