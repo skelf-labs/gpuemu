@@ -191,10 +191,10 @@
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
-    "@types/vscode": "^1.115.0",
+    "@types/vscode": "^1.150.0",
     "@vscode/vsce": "^4.1.1",
     "eslint": "^10.17.0",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.77.0"
+    "typescript-eslint": "^8.79.0"
   }
 }
