@@ -15,7 +15,7 @@
 #   vX.Y.Z-with-torch, ci       WITH_TORCH=1 (linux/amd64)
 
 # ----- Stage 1: builder -----
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.101-bookworm AS builder
 
 # Optional: cap cargo parallelism, e.g. --build-arg BUILD_JOBS=4.
 ARG BUILD_JOBS
