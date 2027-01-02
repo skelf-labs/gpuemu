@@ -7,6 +7,10 @@ CLI, config and wire protocol between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- PTX interpreter: `mul.hi` and `mad.hi` return the high half of the product (they returned the low half) (#60).
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

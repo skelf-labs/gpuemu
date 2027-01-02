@@ -372,6 +372,11 @@ impl<'m> Interpreter<'m> {
         let val: i128 = match op {
             "add" => ai() + bi(),
             "sub" => ai() - bi(),
+            // `.hi` keeps bits [w, 2w) of the full product.
+            "mul" if inst.has_mod("hi") => mul_hi(ai(), bi(), ty),
+            "mad" if inst.has_mod("hi") => {
+                mul_hi(ai(), bi(), ty) + self.eval_i(&ops[3], ty, ctx, regs)
+            }
             // Full product; `.wide` keeps 64 bits, `.lo` is masked on write below.
             "mul" => ai() * bi(),
             "mad" => {
@@ -705,6 +710,19 @@ fn int_bits(val: i128, ty: PtxType) -> u64 {
         v
     } else {
         v & ((1u64 << (w * 8)) - 1)
+    }
+}
+
+/// Bits `[w, 2w)` of the full `2w`-bit product of `a` and `b`, where `w` is
+/// `ty`'s width: the result of `mul.hi` (and the product half of `mad.hi`).
+/// Signed types shift arithmetically. Unsigned operands go through `u128`,
+/// because a 64-bit unsigned product can exceed `i128::MAX`.
+fn mul_hi(a: i128, b: i128, ty: PtxType) -> i128 {
+    let w = (ty.size_bytes() * 8) as u32;
+    if ty.is_signed() {
+        (a * b) >> w
+    } else {
+        ((a as u128 * b as u128) >> w) as i128
     }
 }
 

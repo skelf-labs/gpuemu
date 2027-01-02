@@ -183,3 +183,108 @@ fn bounds_guard_leaves_tail_untouched() {
         }
     }
 }
+
+/// One-thread kernel that runs `inst` once and stores `%v4` to `out[0]`.
+/// The scalar params `a`, `b` and `c` of type `ty` (`u32`, `s32` or `u64`)
+/// are loaded into `%v1`, `%v2` and `%v3`.
+fn int_op_kernel(inst: &str, ty: &str) -> String {
+    let reg = if ty.ends_with("64") { "b64" } else { "b32" };
+    format!(
+        r#"
+    .version 7.5
+    .target sm_80
+    .address_size 64
+
+    .visible .entry int_op(
+        .param .u64 int_op_param_0,
+        .param .{ty} int_op_param_1,
+        .param .{ty} int_op_param_2,
+        .param .{ty} int_op_param_3
+    )
+    {{
+        .reg .{reg}   %v<5>;
+        .reg .b64   %rd<3>;
+
+        ld.param.u64    %rd1, [int_op_param_0];
+        ld.param.{ty}   %v1, [int_op_param_1];
+        ld.param.{ty}   %v2, [int_op_param_2];
+        ld.param.{ty}   %v3, [int_op_param_3];
+        cvta.to.global.u64  %rd2, %rd1;
+        {inst};
+        st.global.{ty}  [%rd2], %v4;
+        ret;
+    }}
+"#
+    )
+}
+
+/// Run `int_op_kernel` and return the first 8 bytes of the output as a `u64`
+/// (only the low `ty` width is written).
+fn run_int_op(inst: &str, ty: &str, a: ParamValue, b: ParamValue, c: ParamValue) -> u64 {
+    let src = int_op_kernel(inst, ty);
+    let module = parse_module(&src).unwrap();
+    let interp = Interpreter::new(&module);
+    let out = interp
+        .launch(
+            "int_op",
+            LaunchConfig::linear(1, 1),
+            vec![ParamValue::Buffer(Buffer::zeros(8)), a, b, c],
+        )
+        .unwrap();
+    let bytes = &out[0].as_ref().unwrap().bytes;
+    u64::from_le_bytes(bytes[..8].try_into().unwrap())
+}
+
+#[test]
+fn mul_hi_returns_high_half() {
+    use ParamValue::{S32, U32, U64};
+    const MUL: &str = "%v4, %v1, %v2";
+
+    let cases = [
+        // bits 32..63 of 0x80000000 * 4 = 0x2_0000_0000
+        ("mul.hi.u32", "u32", U32(0x8000_0000), U32(4), 2),
+        // -2 * 0x40000000 = -2^31, so the signed high half is all ones (-1)
+        (
+            "mul.hi.s32",
+            "s32",
+            S32(-2),
+            S32(0x4000_0000),
+            u32::MAX as u64,
+        ),
+        // u64::MAX * 2 = 2^65 - 2, so the high 64 bits are 1
+        ("mul.hi.u64", "u64", U64(u64::MAX), U64(2), 1),
+        // u64::MAX^2 = 2^128 - 2^65 + 1 does not fit in i128
+        (
+            "mul.hi.u64",
+            "u64",
+            U64(u64::MAX),
+            U64(u64::MAX),
+            u64::MAX - 1,
+        ),
+        // `.lo` still keeps the low half
+        ("mul.lo.u32", "u32", U32(0x8000_0000), U32(4), 0),
+    ];
+    for (op, ty, a, b, want) in cases {
+        let got = run_int_op(&format!("{op} {MUL}"), ty, a, b, U64(0));
+        assert_eq!(got, want, "{op}");
+    }
+}
+
+#[test]
+fn mad_hi_adds_high_half_of_product() {
+    use ParamValue::{S32, U32, U64};
+    const MAD: &str = "%v4, %v1, %v2, %v3";
+
+    let cases = [
+        // hi(0x80000000 * 4) + 10 = 2 + 10
+        ("mad.hi.u32", "u32", U32(0x8000_0000), U32(4), U32(10), 12),
+        // hi(-2 * 0x40000000) + 5 = -1 + 5
+        ("mad.hi.s32", "s32", S32(-2), S32(0x4000_0000), S32(5), 4),
+        // hi(u64::MAX * 2) + 7 = 1 + 7
+        ("mad.hi.u64", "u64", U64(u64::MAX), U64(2), U64(7), 8),
+    ];
+    for (op, ty, a, b, c, want) in cases {
+        let got = run_int_op(&format!("{op} {MAD}"), ty, a, b, c);
+        assert_eq!(got, want, "{op}");
+    }
+}
