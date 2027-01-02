@@ -621,7 +621,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.31",
  "tokio",
  "toml",
  "tracing",
@@ -635,7 +635,7 @@ dependencies = [
  "gpuemu-common",
  "nng",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -649,7 +649,7 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.31",
  "toml",
 ]
 
@@ -670,7 +670,7 @@ dependencies = [
  "serde_json",
  "sled",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.31",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -680,7 +680,7 @@ dependencies = [
 name = "gpuemu-ptx"
 version = "0.2.0"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -1061,7 +1061,7 @@ checksum = "ba009ff324d1fc1b900bd1fdb31564febe58a8ccc8a6fdbb93b543d33b13ca43"
 dependencies = [
  "getrandom 0.2.17",
  "libredox",
- "thiserror",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -1398,7 +1398,16 @@ version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
+version = "2.0.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57fbff919f794f6ba95147b59dae8081ef492bc1074df2c8b37ce353e448a76c"
+dependencies = [
+ "thiserror-impl 2.0.31",
 ]
 
 [[package]]
@@ -1410,6 +1419,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297f3dfdf5dc109245ee931890ac18b1c6f7402c64f9d30f011c9130f85afe1e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
